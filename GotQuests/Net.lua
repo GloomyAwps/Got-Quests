@@ -25,12 +25,13 @@ local function Pump()
 	if net.holdUntil and now < net.holdUntil then return end
 	local item = net.queue[1]
 	if not item then return end
-	if ns.Restricted() then
-		-- Dungeons block messages; don't deliver stale ones afterwards.
+	if ns.Locked() then
+		-- Don't deliver stale messages afterwards.
 		if now - item.at > 30 then table.remove(net.queue, 1) end
 		return
 	end
 	table.remove(net.queue, 1)
+	if item.dist == "CHANNEL" and ns.Restricted() then return end
 	local target = item.target
 	if item.dist == "CHANNEL" then
 		target = net.ChannelIndex(item.room)
@@ -57,7 +58,7 @@ end
 
 function net.Party(...)
 	if IsInGroup() and not IsInRaid() then
-		Push({ msg = Encode(...), dist = "PARTY", at = GetTime() })
+		Push({ msg = Encode(...), dist = IsInGroup(LE_PARTY_CATEGORY_INSTANCE) and "INSTANCE_CHAT" or "PARTY", at = GetTime() })
 	end
 end
 
@@ -113,20 +114,38 @@ function net.Describe()
 	return ("zone=%s, lobby=%s"):format(rooms.zone.name or "none", rooms.lobby.name or "none")
 end
 
+-- Read who is in some of our channels, then call done(names) without myself.
+local lists = {}
+local function ReadRooms(keys, done)
+	local list = { names = {}, seen = {}, rooms = {} }
+	for _, key in ipairs(keys) do
+		if net.ChannelIndex(key) then list.rooms[rooms[key].name:lower()] = rooms[key].name end
+	end
+	lists[list] = true
+	net.listingUntil = GetTime() + 5
+	for _, name in pairs(list.rooms) do ListChannelByName(name) end
+	ns.Timer.After(1.2, function()
+		lists[list] = nil
+		done(list.names)
+	end)
+end
+
+-- How many other players are online with the addon. Kept in net.online; nil when unknown.
+function net.Count(done)
+	if ns.Restricted() or not net.ChannelIndex("lobby") then return end
+	ReadRooms({ "lobby" }, function(names)
+		net.online, net.onlineAt = #names, GetTime()
+		if done then done() end
+	end)
+end
+
 -- Send to everyone we can reach: my zone, plus the lobby when `everywhere` is set.
 -- onFallback(count) runs if we had to whisper.
 function net.Broadcast(everywhere, onFallback, ...)
 	local msg = Encode(...)
 	local use = everywhere and { "zone", "lobby" } or { "zone" }
 	local function viaRoster()
-		net.rosterNames, net.rosterSeen = {}, {}
-		net.listingUntil = GetTime() + 5
-		for _, key in ipairs(use) do
-			if net.ChannelIndex(key) then ListChannelByName(rooms[key].name) end
-		end
-		ns.Timer.After(1.2, function()
-			local names = net.rosterNames or {}
-			net.rosterNames = nil
+		ReadRooms(use, function(names)
 			local count = math.min(#names, ROSTER_LIMIT)
 			for i = 1, count do
 				local j = math.random(i, #names) -- random sample when the channel is large
@@ -159,14 +178,18 @@ function net.BroadcastIfCheap(...)
 end
 
 ns.On("CHAT_MSG_CHANNEL_LIST", function(text, _, _, _, _, _, _, _, baseName)
-	if not Ours(baseName) or not net.rosterNames or ns.IsSecret(text) then return end
+	if not Ours(baseName) or ns.IsSecret(text) then return end
 	local me, surname = UnitName("player")
 	local full = (surname and surname ~= "") and (me .. " " .. surname) or me
 	for name in text:gmatch("[^,]+") do -- long lists arrive as several lines
 		name = name:gsub("^[%s@%*#]+", ""):gsub("%s+$", "")
-		if name ~= "" and name ~= me and name ~= full and not net.rosterSeen[name] then
-			net.rosterSeen[name] = true
-			table.insert(net.rosterNames, name)
+		if name ~= "" and name ~= me and name ~= full then
+			for list in pairs(lists) do
+				if list.rooms[baseName:lower()] and not list.seen[name] then
+					list.seen[name] = true
+					table.insert(list.names, name)
+				end
+			end
 		end
 	end
 end)

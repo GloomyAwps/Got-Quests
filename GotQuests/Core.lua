@@ -3,6 +3,10 @@ local ADDON, ns = ...
 
 ns.VERSION = 3 -- protocol version, bump when messages change incompatibly
 
+-- Same as in the .toc. Kept here too because the game only rereads the .toc when it restarts,
+-- and after a /reload this has to say what is really running.
+ns.RELEASE = "0.18.0"
+
 ns.LOGO = "Interface\\AddOns\\GotQuests\\Logo"
 
 ns.defaults = {
@@ -14,6 +18,7 @@ ns.defaults = {
 	useMinXP = false, minXP = 0,          -- only quests worth at least this much XP
 	useMinMoney = false, minMoney = 0,    -- same for money, in copper
 	sort = "progress",
+	mapLabels = true, -- names and landmarks on the map page
 	minimapAngle = 205, minimapHidden = false,
 }
 
@@ -31,7 +36,7 @@ end
 local function OnError(message)
 	if ns.db then
 		ns.db.lastError = { text = tostring(message):sub(1, 400), time = date("%Y-%m-%d %H:%M"),
-			version = C_AddOns.GetAddOnMetadata(ADDON, "Version") or "?" }
+			version = ns.RELEASE }
 	end
 	geterrorhandler()(message)
 end
@@ -85,9 +90,16 @@ function ns.MyMap()
 	return map or 0
 end
 
+-- Is the game blocking addon messages altogether? It does during boss fights and PvP matches.
+function ns.Locked()
+	if C_ChatInfo.InChatMessagingLockdown() or C_InstanceEncounter.IsEncounterInProgress() then return true end
+	local _, kind = IsInInstance()
+	return kind == "pvp" or kind == "arena"
+end
+
+-- In a dungeon only my own party counts: no strangers, invites or hidden channels.
 function ns.Restricted()
-	if C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() then return true end
-	return (IsInInstance()) and true or false
+	return ns.Locked() or (IsInInstance()) and true or false
 end
 
 ns.On("ADDON_LOADED", function(name)

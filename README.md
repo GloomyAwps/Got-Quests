@@ -30,8 +30,9 @@ The main files in `GotQuests/`:
 | `Requester.lua` | Asking for quests, inviting helpers and receiving quests |
 | `Helper.lua` | Answering requests, joining and sharing |
 | `Layer.lua` | Handling players on different layers |
-| `UI.lua`, `Browser.lua`, `Map.lua`, `Route.lua` | The main menu, quest list, map and routes |
-| `QuestData.lua`, `QuestText.lua`, `QuestMap.lua` | The built-in quest data |
+| `Watch.lua` | Looking for quests in the background |
+| `UI.lua`, `Browser.lua`, `Map.lua`, `Route.lua`, `Follow.lua` | The main menu, quest list, map, routes and following them |
+| `QuestData.lua`, `QuestText.lua`, `QuestMap.lua`, `Landmarks.lua` | The built-in quest data |
 
 ## Tools
 
@@ -39,7 +40,7 @@ You need Python 3 and `pip install -r tools/requirements.txt`.
 
 - `python tools/test.py` runs the addon on a pretend server with several players.
 - `python tools/preview.py main` draws a rough picture of a page without the game.
-- `python tools/build_quests.py <AddOns folder>`, then `python tools/build_map.py <AddOns folder>`, rebuild the quest data. The folder needs Questie and QuestieDB in it.
+- `python tools/build_quests.py <AddOns folder>`, then `python tools/build_map.py <AddOns folder>` and `python tools/build_landmarks.py <AddOns folder>`, rebuild the quest data. The folder needs Questie and QuestieDB in it.
 
 ## Releasing a version
 

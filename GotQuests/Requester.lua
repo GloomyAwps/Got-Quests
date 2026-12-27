@@ -24,7 +24,7 @@ local FAIL = {
 	TIME = "No response", LEFT = "Helper left", ZONE = "Helper is in another zone",
 	ROOM = "No room in your group", LEADER = "You must be group leader to invite",
 	FULL = "Your quest log is full", NOPE = "Declined",
-	RULES = "Helper plays by different server rules",
+	RULES = "Helper plays by different server rules", INSIDE = "Not in your party",
 }
 -- Reasons that could well be gone next time, so the quest can be asked for again.
 local RETRY = { TIME = true, LEFT = true, ZONE = true, ROOM = true, LEADER = true, FULL = true, NOPE = true,
@@ -56,7 +56,7 @@ local function GroupSize()
 end
 
 local function CanInvite()
-	return not IsInGroup() or UnitIsGroupLeader("player")
+	return not IsInInstance() and (not IsInGroup() or UnitIsGroupLeader("player"))
 end
 
 local function Finish(message)
@@ -82,7 +82,9 @@ local function Finish(message)
 	end
 	message = message or (total > 0 and ("Finished: %d of %d quests received."):format(got, total))
 		or (hidden > 0 and ("%d quests found, but none meet your XP or gold minimum."):format(hidden))
-		or "Nobody answered with quests you need."
+		or req.inside and "Nobody in your party has quests you need here."
+		or net.online == 0 and GetTime() - net.onlineAt < 180 and "Nobody else with Got Quests? is online right now. Keep looking tells you when someone has these."
+		or "Nobody had these. Press Keep looking to be told when someone does."
 	Status(message)
 	ns.Print(message)
 end
@@ -95,7 +97,11 @@ end
 
 function R.Start(target)
 	if R.Active() then return ns.Print("A request is already running.") end
-	if ns.Restricted() then return ns.Print("Requests can't be sent from inside a dungeon. Ask before you go in.") end
+	if ns.Locked() then return ns.Print("Requests can't be sent during boss fights or PvP matches.") end
+	local inside = (IsInInstance()) and true or false
+	if inside and not IsInGroup() then
+		return ns.Print("Inside a dungeon you can only ask your own party, and you're not in one.")
+	end
 	if IsInRaid() then return ns.Print("Quest requests don't work in a raid group.") end
 	if target.kind == "A" and (target.min or 0) == 0 and (target.max or 0) == 0 then
 		return ns.Print("Set a quest level range to search every area.")
@@ -106,7 +112,7 @@ function R.Start(target)
 
 	counter = counter + 1
 	req = { id = token .. counter, target = target, state = "searching", started = now,
-		collectUntil = now + COLLECT, helpers = {}, quests = {} }
+		inside = inside, collectUntil = now + COLLECT, helpers = {}, quests = {} }
 	local mine = req
 	local fields = { "R", ns.VERSION, req.id, target.kind, target.value:sub(1, (target.kind == "L" or target.kind == "P") and 150 or 60),
 		target.min or 0, target.max or 0, ns.MyMap(), UnitGUID("player") }
@@ -118,7 +124,8 @@ function R.Start(target)
 			end
 		end, unpack(fields))
 	end
-	Status(target.kind == "A" and "Looking for players with quests in your level range..."
+	Status(inside and ("Asking your party for %s quests..."):format(ns.TargetName(target))
+		or target.kind == "A" and "Looking for players with quests in your level range..."
 		or "Looking for players with " .. ns.TargetName(target) .. " quests...")
 end
 
@@ -166,7 +173,7 @@ local function Plan()
 			for _, h in pairs(req.helpers) do
 				if h.ids[id] and h.why then code = h.why end
 				if h.ids[id] and h.state == "offered" then
-					code = not CanInvite() and "LEADER" or (ns.db.sameZone and not h.near) and "ZONE" or "ROOM"
+					code = IsInInstance() and "INSIDE" or not CanInvite() and "LEADER" or (ns.db.sameZone and not h.near) and "ZONE" or "ROOM"
 				end
 			end
 			Fail(q, code)
@@ -320,11 +327,16 @@ local function Tick()
 	end
 	table.sort(people)
 	local progress = req.state .. settled .. table.concat(people, ",")
+	if ns.Locked() then
+		req.progressAt = now -- waiting for a boss fight to end is fine
+		req.collectUntil = math.max(req.collectUntil, now + 3)
+		if req.current then req.current.deadline = now + PUSH_TIMEOUT end
+		return Status("Paused until the fight is over.")
+	end
 	if progress ~= req.progress then req.progress, req.progressAt = progress, now end
 	if now - req.progressAt > (waiting and STALLED_LAYER or STALLED) then
 		return Finish("Nothing was happening, so the request ended. You can ask again.")
 	end
-	if ns.Restricted() then return end
 	if req.state == "searching" then
 		if now < req.collectUntil then return Status(req.status) end
 		net.BroadcastIfCheap("X", req.id)
