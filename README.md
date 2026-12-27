@@ -41,6 +41,13 @@ You need Python 3 and `pip install -r tools/requirements.txt`.
 - `python tools/preview.py main` draws a rough picture of a page without the game.
 - `python tools/build_quests.py <AddOns folder>`, then `python tools/build_map.py <AddOns folder>`, rebuild the quest data. The folder needs Questie and QuestieDB in it.
 
+## Releasing a version
+
+1. Describe the changes at the top of `CHANGELOG.md`, under a heading with the new version.
+2. Put the same version in `GotQuests/GotQuests.toc` and push to `main`.
+
+GitHub then tests the addon and publishes it here and on CurseForge. This needs a `CF_API_KEY` repository secret and the project number as `X-Curse-Project-ID` in the `.toc`.
+
 ## License
 
 GNU General Public License, version 3. See [LICENSE](LICENSE).
