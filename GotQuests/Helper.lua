@@ -80,6 +80,22 @@ net.handlers.R = function(sender, _, version, reqID, kind, value, min, max, map,
 	end)
 end
 
+-- W: someone is still looking for these quests. Only tell them; joining comes when they ask.
+local told = {} -- [guid] = time
+net.handlers.W = function(sender, _, version, id, ids, _, guid)
+	if tonumber(version) ~= ns.VERSION or not ids or not guid or guid == UnitGUID("player") then return end
+	if not Available() or C_FriendList.IsIgnoredByGuid(guid) or ns.db.blocked[guid] then return end
+	if not Known(guid) and Reached(helpedAt[guid], PER_PERSON) then return end
+	if told[guid] and GetTime() - told[guid] < 240 then return end
+	local have = {}
+	for _, q in ipairs(ns.ShareableFor({ kind = "L", value = ids })) do table.insert(have, q.id) end
+	if #have == 0 then return end
+	told[guid] = GetTime()
+	ns.Timer.After(1 + math.random() * 8, function()
+		if Available() then net.Whisper(sender, "V", id, table.concat(have, ",")) end
+	end)
+end
+
 -- X: the requester has enough offers
 net.handlers.X = function(sender, _, reqID)
 	local offer = offers[reqID]
@@ -206,7 +222,7 @@ end
 ns.Timer.NewTicker(15, function()
 	local now = GetTime()
 	for id, offer in pairs(offers) do
-		if now - offer.at > (offer == helping and HELP_LIFETIME or OFFER_LIFETIME * 2) then
+		if now - offer.at > ((offer == helping or ns.UnitByGUID(offer.guid)) and HELP_LIFETIME or OFFER_LIFETIME * 2) then
 			offers[id] = nil
 			if helping == offer then helping = nil end
 		end

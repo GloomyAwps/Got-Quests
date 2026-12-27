@@ -1,5 +1,5 @@
 # Draws a rough picture of a page without the game, for checking the layout.
-# Usage: python tools/preview.py main|idle|list|menu|welcome|layer|feedback|map|route
+# Usage: python tools/preview.py main|idle|list|menu|welcome|layer|feedback|map|route|zoom|continent|follow|found
 import os,sys
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADDON=ROOT+"/GotQuests/"
@@ -38,7 +38,7 @@ def tga(p):
 def clipbox(o):
     b=(0,0,W,H); p=o["parent"]
     while p is not None and p["seq"]!=ui["seq"]:
-        if p["kind"]=="ScrollFrame":
+        if p["kind"]=="ScrollFrame" or p["clips"]:
             q=rect(p); b=(max(b[0],q[0]),max(b[1],q[1]),min(b[2],q[2]),min(b[3],q[3]))
         p=p["parent"]
     return b
@@ -100,7 +100,7 @@ def walk(o):
     for k in sorted(regs,key=lambda k:LO.get(k["layer"],2)): draw(k)
     for k in ks:
         if k["kind"]=="Line" and k["shown"]:
-            R=rect(o); c=k["color"]; lay=Image.new("RGBA",im.size); ImageDraw.Draw(lay).line([(R[0]+k["a"][1])*S,(R[1]-k["a"][2])*S,(R[0]+k["b"][1])*S,(R[1]-k["b"][2])*S],fill=tuple(int(c[i]*255) for i in (1,2,3,4)),width=int(k["th"]*S)); im.alpha_composite(lay)
+            R=rect(o); c=k["color"]; lay=Image.new("RGBA",im.size); ImageDraw.Draw(lay).line([(R[0]+k["a"][1])*S,(R[1]-k["a"][2])*S,(R[0]+k["b"][1])*S,(R[1]-k["b"][2])*S],fill=tuple(int(c[i]*255) for i in (1,2,3,4)),width=int(k["th"]*S)); paste(lay,k)
     if o["kind"]=="EditBox" and o["text"]:
         R=rect(o); d=ImageDraw.Draw(im)
         if "\n" in o["text"]:

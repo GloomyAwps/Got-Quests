@@ -159,12 +159,31 @@ local function Build()
 	ui.status:SetWidth(330)
 	ui.status:SetJustifyH("LEFT")
 	Label("Sort by", 270, -84, "small", T.muted)
-	ui.sort = T.Dropdown(body, 120, function() return SORTS end, function() return ns.db.sort end, function(key)
+	ui.sort = T.Dropdown(body, 100, function() return SORTS end, function() return ns.db.sort end, function(key)
 		ns.db.sort = key
 		ns.Refresh()
 	end)
 	ui.sort:SetPoint("TOPLEFT", 316, -78)
-	ui.hidden = Label("", 446, -84, "small", T.muted)
+	ui.hidden = Label("", 424, -84, "small", T.muted)
+	-- Quests nobody has right now: get told when someone does
+	ui.keep = T.Button(body, "Keep looking", 104, 22)
+	ui.keep:SetPoint("TOPLEFT", 498, -78)
+	ui.keep:SetScript("OnClick", function()
+		local ids = #ui.chosen > 0 and ui.chosen or ui.open
+		local added = ns.watch.Add(ids)
+		if added > 0 then
+			ns.Print("Looking for %d quests. You'll be told when someone online has one.", added)
+		end
+		ns.Refresh()
+	end)
+	ui.keep:HookScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText("Keep looking")
+		GameTooltip:AddLine(#ui.chosen > 0 and "Look for the ticked quests in the background." or "Look for all the quests you could request here, in the background.", 1, 1, 1, true)
+		GameTooltip:AddLine("You'll be told when someone online has one. Nobody is invited until you say so.", 0.62, 0.72, 0.78, true)
+		GameTooltip:Show()
+	end)
+	ui.keep:HookScript("OnLeave", function() GameTooltip:Hide() end)
 	T.Panel(body, 268, -104, 334, 238)
 	ui.quests = T.Scroll(body, 306, 230)
 	ui.quests.rowHeight = 34
@@ -239,7 +258,7 @@ local function Build()
 	line:SetColorTexture(1, 0.78, 0.35, 0.25)
 	line:SetSize(584, 1)
 	line:SetPoint("TOP", 0, -420)
-	CheckBox("help", "Help other players", "Offer your quests when someone requests them. Never happens in combat, in dungeons, or while you are grouped with someone else.", 16, -430)
+	CheckBox("help", "Help other players", "Offer your quests when someone requests them. You never join anyone while in combat, in a dungeon or in a group. People already in your party can ask at any time.", 16, -430)
 	CheckBox("autoJoin", "Join their group automatically", "When you help, accept the invite without asking. When off, you get the normal invite window.", 16, -454)
 	CheckBox("sameZone", "Only invite helpers in my zone", "Group members can share quests from any distance, so you normally want this off. Turn it on to only group with people in your zone.", 304, -430)
 	CheckBox("release", "Helpers auto-leave when done", "On: players who joined to share quests with you leave your group by themselves once your request ends.\n\nOff: they stay, so you can run the dungeon together.\n\nNobody is kicked, and people who were already in your group always stay.", 304, -454)
@@ -258,7 +277,20 @@ local function Build()
 	end)
 	ui.block:SetPoint("TOPLEFT", 14, -480)
 	ui.block.label:SetText("Blocked players")
-	Label("The same stranger can ask 3 times in 10 minutes.", 204, -485, "small", T.muted)
+	-- What I'm still looking for: pick one to stop
+	ui.looking = T.Dropdown(body, 290, function()
+		local out = {}
+		local list = ns.watch.List()
+		for _, id in ipairs(list) do table.insert(out, { id, "Stop looking for " .. ns.QuestTitle(id) }) end
+		if #list > 1 then table.insert(out, 1, { "all", "Stop looking for all of them" }) end
+		if #out == 0 then out[1] = { false, "Use Keep looking when nobody has a quest" } end
+		return out
+	end, function() end, function(id)
+		if id == "all" then ns.watch.Clear() elseif id then ns.watch.Remove(id) end
+	end)
+	ui.looking:SetPoint("TOPLEFT", 304, -480)
+	ui.online = T.Label(ui, "", "small", T.muted)
+	ui.online:SetPoint("BOTTOMLEFT", 18, 14)
 	ui.chosen, ui.open = {}, {}
 	ui.ready = true
 end
@@ -484,7 +516,7 @@ function ns.Refresh()
 		row.title:SetTextColor(unpack((q.state == "done" or q.state == "low") and T.muted
 			or (q.state == "have" or q.state == "got") and T.teal or T.gold))
 		row.title:SetText(ns.QuestTitle(q.id))
-		row.state:SetText(STATE[q.state])
+		row.state:SetText(row.canTick and ns.watch.Has(q.id) and "|cff5fe3d2Looking...|r" or STATE[q.state])
 		local xp, money = ns.Rewards(q)
 		local note = ("Level %d"):format(q.level or 0)
 		if not q.first and xp > 0 then note = ("%s   %s XP"):format(note, BreakUpLargeNumbers(xp)) end
@@ -501,6 +533,14 @@ function ns.Refresh()
 	ui.button:SetText(wait > 0 and ("Ready in %ds"):format(wait) or "Request all")
 	ui.button:SetUsable(selected ~= nil and not active and wait == 0 and not ns.sharer.active)
 	ui.nearby:SetUsable(selected ~= nil)
+	local new = false -- something here that isn't being looked for yet?
+	for _, id in ipairs(#ui.chosen > 0 and ui.chosen or ui.open) do new = new or not ns.watch.Has(id) end
+	ui.keep:SetUsable(new and not active)
+	local looking = #ns.watch.List()
+	ui.looking.label:SetText(looking == 0 and "Not looking for any quests" or ("Looking for %d quest%s"):format(looking, looking == 1 and "" or "s"))
+	local online = ns.net.online
+	ui.online:SetText(not online and "" or online == 0 and "No other players online yet"
+		or ("%d other player%s online"):format(online, online == 1 and "" or "s"))
 	ui.share:SetText(ns.sharer.active and "Stop" or mine > 0 and ("Share mine (%d)"):format(mine) or "Share mine")
 	ui.share:SetUsable(ns.sharer.active or (mine > 0 and IsInGroup() and not active))
 end
@@ -523,7 +563,13 @@ function ns.ShowMain()
 	if not ui then Build() end
 	T.Swap(ui)
 	ns.Refresh()
+	ns.net.Count(ns.Refresh)
 end
+
+-- Keep the number of players online up to date while the menu is open.
+ns.Timer.NewTicker(60, function()
+	if ui and ui:IsShown() then ns.net.Count(ns.Refresh) end
+end)
 
 -- Open the addon, or close whichever page is showing.
 local function Toggle()

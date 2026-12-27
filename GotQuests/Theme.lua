@@ -75,7 +75,7 @@ function T.Window(name, title, width, height, strata)
 	close:SetScript("OnClick", function() w:Hide() end)
 	w.close = close
 
-	local footer = T.Label(w, "Developed by Gloomy Awps", "small", T.muted)
+	local footer = T.Label(w, "Developed by Gloomy Awps  -  v" .. ns.RELEASE, "small", T.muted)
 	footer:SetPoint("BOTTOM", 0, 14)
 	w.footer = footer
 

@@ -31,3 +31,15 @@ from PIL import ImageDraw
 im=Image.new("RGBA",(256,256),(255,255,255,0)); d=ImageDraw.Draw(im)
 d.ellipse((8,8,247,247),fill=(0,0,0,255)); d.ellipse((52,52,203,203),fill=(255,255,255,255))
 im.resize((32,32),Image.LANCZOS).save(O+"Dot.tga")
+
+# Landmarks on the map page: an inn, a flight master and a dungeon entrance.
+def mark(name,shape,color):
+    svg=f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><g stroke-linejoin="round" stroke-linecap="round"><g fill="#08131d" stroke="#08131d" stroke-width="6">{shape}</g><g fill="{color}" stroke="none">{shape}</g></g></svg>'
+    Image.open(io.BytesIO(cairosvg.svg2png(svg.encode(),output_width=128))).convert("RGBA").resize((32,32),Image.LANCZOS).save(O+name+".tga")
+mark("Inn",'<path d="M16 5 L28 15 L25 15 L25 27 L19 27 L19 19 L13 19 L13 27 L7 27 L7 15 L4 15 Z"/>',"#ffb35c")
+mark("Flight",'<path d="M4 7 C12 6 21 9 28 20 C24 19 21 19 19 20 C20 23 20 25 18 27 C17 23 14 21 11 20 L13 18 C9 17 7 15 6 13 L10 13 C7 12 5 10 4 7 Z"/>',"#8fe3ff")
+mark("Dungeon",'<path fill-rule="evenodd" d="M5 27 L5 15 C5 1 27 1 27 15 L27 27 L21 27 L21 16 C21 9 11 9 11 16 L11 27 Z"/>',"#d9a6ff")
+
+# The arrow that points to the next stop when following a route. It points up.
+svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs>'+g("p",(0,"#ffe9a3"),(1,"#e0901c"))+'</defs><path d="M32 5 L55 56 L32 44 L9 56 Z" fill="url(#p)" stroke="#08131d" stroke-width="5" stroke-linejoin="round"/></svg>'
+Image.open(io.BytesIO(cairosvg.svg2png(svg.encode(),output_width=256))).convert("RGBA").resize((64,64),Image.LANCZOS).save(O+"Pointer.tga")

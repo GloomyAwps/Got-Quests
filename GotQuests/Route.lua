@@ -49,10 +49,11 @@ end
 function RT.Clear() RT.points = {} end
 
 -- Pieces of the route with their length so far. Parts between continents don't count.
-local function Legs()
-	local legs, at, broken = {}, 0, false
-	for i = 2, #RT.points do
-		local a, b = RT.points[i - 1], RT.points[i]
+-- `route` has points, width and handIn, like RT itself.
+local function Legs(route)
+	local legs, at, broken = { width = route.width, handIn = route.handIn }, 0, false
+	for i = 2, #route.points do
+		local a, b = route.points[i - 1], route.points[i]
 		if a.c == b.c then
 			local dx, dy = b.x - a.x, b.y - a.y
 			local length = math.sqrt(dx * dx + dy * dy)
@@ -73,7 +74,7 @@ local function Passes(legs, c, x, y, first, last)
 				and ((x - leg.x) * leg.dx + (y - leg.y) * leg.dy) / (leg.length * leg.length) or 0
 			t = math.max(0, math.min(1, t))
 			local dx, dy = leg.x + leg.dx * t - x, leg.y + leg.dy * t - y
-			if dx * dx + dy * dy <= RT.width * RT.width then
+			if dx * dx + dy * dy <= legs.width * legs.width then
 				local at = leg.at + leg.length * t
 				if not first or at < first then first = at end
 				if not last or at > last then last = at end
@@ -83,7 +84,7 @@ local function Passes(legs, c, x, y, first, last)
 	return first, last
 end
 
-function RT.Near(map, x, y) return Passes((Legs()), RT.ToWorld(map, x, y)) ~= nil end
+function RT.Near(map, x, y) return Passes((Legs(RT)), RT.ToWorld(map, x, y)) ~= nil end
 
 ---------------------------------------------------------------- gear
 local SLOTS = {
@@ -166,18 +167,18 @@ local function Fits(legs, id)
 	if objectives == 0 then
 		-- Only a delivery fits here. If it ends where it starts there must be something to do
 		-- in between that the data doesn't describe.
-		if not RT.handIn then return end
+		if not legs.handIn then return end
 		for _, a in ipairs(starts) do
 			for _, b in ipairs(ends) do
 				if a[1] == b[1] and math.abs(a[2] - b[2]) < 30 and math.abs(a[3] - b[3]) < 30 then return end
 			end
 		end
 	end
-	if not RT.handIn then return ready end
+	if not legs.handIn then return ready end
 	local last
 	for _, e in ipairs(ends) do _, last = Passes(legs, e[1], e[2], e[3], nil, last) end
 	-- It must be handed in after it's done, give or take the width of the route.
-	if last and last >= ready - RT.width then return objectives > 0 and ready or last end
+	if last and last >= ready - legs.width then return objectives > 0 and ready or last end
 end
 
 local function Value(q)
@@ -199,7 +200,7 @@ end
 -- Quests for the route, best first. The ones I already have are listed too, with
 -- q.state "have". Second result: whether part of the route had to be left out.
 function RT.Find()
-	local legs, length, broken = Legs()
+	local legs, length, broken = Legs(RT)
 	local list = {}
 	if length == 0 then return list, broken end
 	for _, id in ipairs(ns.map.AllQuests()) do
@@ -223,6 +224,62 @@ function RT.Find()
 		return a.id < b.id
 	end)
 	return list, broken
+end
+
+---------------------------------------------------------------- following a route
+-- The spots of a list that are close to the route, in world coordinates, with the first
+-- moment (not before `after`) that the route passes one of them.
+local function Along(legs, map, list, after, out)
+	for _, p in ipairs(list) do
+		local c, x, y = RT.ToWorld(map, p[1], p[2])
+		if c then
+			local first, last = Passes(legs, c, x, y)
+			if first then
+				local at = first >= after and first or last
+				table.insert(out, { c = c, x = x, y = y })
+				if not out.at or at < out.at then out.at = at end
+			end
+		end
+	end
+end
+
+-- What to do for the quests in my log, in the order the route gets to it. Each step has an id,
+-- kind "do" or "in" (hand in), key, at, and the spots where it can be done.
+function RT.Steps(route)
+	local legs, length = Legs(route)
+	local steps = {}
+	if length == 0 then return steps end
+	for i = 1, (C_QuestLog.GetNumQuestLogEntries()) do
+		local info = C_QuestLog.GetInfo(i)
+		local id = info and not info.isHeader and info.questID
+		if id and Fits(legs, id) then
+			local groups, ready = {}, 0
+			local complete = C_QuestLog.IsComplete(id)
+			for map, at in pairs((ns.map.Places(id))) do
+				for n, list in pairs(at.groups) do
+					groups[n] = groups[n] or {}
+					Along(legs, map, list, 0, groups[n])
+				end
+			end
+			for n, spots in pairs(groups) do
+				ready = math.max(ready, spots.at or 0)
+				if not complete then
+					table.insert(steps, { id = id, kind = "do", key = id .. ":" .. n, at = spots.at, spots = spots })
+				end
+			end
+			local ends = {}
+			for map, at in pairs((ns.map.Places(id))) do Along(legs, map, at.e, ready - legs.width, ends) end
+			if ends.at then
+				table.insert(steps, { id = id, kind = "in", key = id .. ":in", at = math.max(ends.at, ready), spots = ends })
+			end
+		end
+	end
+	table.sort(steps, function(a, b)
+		if a.at ~= b.at then return a.at < b.at end
+		if a.kind ~= b.kind then return a.kind == "do" end
+		return a.key < b.key
+	end)
+	return steps
 end
 
 -- The best of a list that fit in one request and in my quest log.

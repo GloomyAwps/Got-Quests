@@ -8,7 +8,7 @@ GNU General Public License, version 3. It comes without any warranty. The full t
 
 ## Quest data
 
-`QuestData.lua`, `QuestText.lua` and `QuestMap.lua` are derived from [QuestieDB](https://github.com/Questie/QuestieDB) 1.1.17 and the
+`QuestData.lua`, `QuestText.lua`, `QuestMap.lua` and `Landmarks.lua` are derived from [QuestieDB](https://github.com/Questie/QuestieDB) 1.1.17 and the
 quest availability list in [Questie](https://github.com/Questie/Questie), by the Questie team and
 contributors. They were reduced to the fields Got Quests? shows and reformatted in December 2026.
 

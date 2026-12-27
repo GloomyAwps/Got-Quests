@@ -10,6 +10,7 @@ local M = {}
 ns.map = M
 
 local WIDTH, HEIGHT = 576, 384
+local MAX_ZOOM, MAX_ZOOM_CONTINENT = 6, 12
 local MAX_POINTS = 30 -- corners in a loop; keeps it within one message
 local DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
@@ -90,6 +91,23 @@ local function Spots(id, map)
 	return places and places[map]
 end
 
+-- The continent a zone is on. Continents have no quests of their own here, but a route can
+-- be drawn on one to cross several zones.
+local function Continent(zone)
+	for _ = 1, 8 do
+		local info = C_Map.GetMapInfo(zone)
+		if not info then return end
+		if info.mapType == 2 then return ns.route.ToWorld(zone, 0, 0) and zone or nil end
+		zone = info.parentMapID or 0
+		if zone == 0 then return end
+	end
+end
+
+local function IsContinent(id)
+	Load()
+	return id ~= nil and perMap[id] == nil
+end
+
 ---------------------------------------------------------------- loops
 -- A loop is written "mode.map.points", where mode says what has to be inside it:
 -- s = the quest's start, o = an objective, b = either.
@@ -137,7 +155,7 @@ end
 function ns.LoopName(value) return MapName(Read(value).map) end
 
 -- Drop the corners that matter least until few enough are left. An open line keeps its ends.
-local function Simplify(points, open)
+local function Simplify(points, open, tolerance)
 	while #points > 3 do
 		local least, at
 		for i = open and 2 or 1, open and #points - 1 or #points do
@@ -145,7 +163,7 @@ local function Simplify(points, open)
 			local area = math.abs((b[1] - a[1]) * (c[2] - a[2]) - (c[1] - a[1]) * (b[2] - a[2]))
 			if not least or area < least then least, at = area, i end
 		end
-		if #points <= MAX_POINTS and least > 20 then break end
+		if #points <= MAX_POINTS and least > tolerance then break end
 		table.remove(points, at)
 	end
 	return points
@@ -156,6 +174,9 @@ local win
 local RT = ns.route
 local tool = "loop"      -- or "route"
 local mode, map, value = "b", nil, nil
+local zoom, left, top = 1, 0, 0 -- how far in, and which part is showing (in pixels)
+local lastZone           -- the zone to go back to from a continent
+local panning            -- cursor and position when the right button went down
 local best = {}          -- the quests a route request would ask for
 local drawing            -- points while the button is held
 local dots = {}          -- what is on the map now: { x, y, ids = {}, state, start }
@@ -171,6 +192,24 @@ local RANK = { open = 3, have = 2, locked = 1 }
 
 local function Kind(state)
 	return (state == "ready" or state == "maybe") and "open" or state == "have" and "have" or "locked"
+end
+
+-- Pixels for a place on the map, 0 to 1000 each way, at the current zoom.
+local function X(v) return v * WIDTH * zoom / 1000 end
+local function Y(v) return v * HEIGHT * zoom / 1000 end
+
+-- Spots of another zone as seen on the map that is showing. Those outside it are left out.
+local function OnThisMap(from, list)
+	if from == map then return list end
+	local out = {}
+	for _, p in ipairs(list) do
+		local c, wx, wy = RT.ToWorld(from, p[1], p[2])
+		if c then
+			local x, y = RT.ToMap(map, { c = c, x = wx, y = wy })
+			if x and x >= 0 and x <= 1000 and y >= 0 and y <= 1000 then table.insert(out, { x, y }) end
+		end
+	end
+	return out
 end
 
 -- Put the zone's artwork on the canvas: the base picture, then the parts I've explored.
@@ -198,7 +237,7 @@ local function DrawArt()
 	local files = layer and C_Map.GetMapArtLayerTextures(map, 1)
 	win.noArt:SetShown(not files or #files == 0)
 	if not files or #files == 0 then return end
-	local sx, sy = WIDTH / layer.layerWidth, HEIGHT / layer.layerHeight
+	local sx, sy = WIDTH * zoom / layer.layerWidth, HEIGHT * zoom / layer.layerHeight
 	local tw, th = layer.tileWidth, layer.tileHeight
 	local across = math.ceil(layer.layerWidth / tw)
 	for i, file in ipairs(files) do
@@ -247,8 +286,8 @@ local function DrawLines(ink, points, closed, thickness)
 				ink.lines[n] = line
 			end
 			line:SetThickness(thickness)
-			line:SetStartPoint("TOPLEFT", ink, a[1] * WIDTH / 1000, -a[2] * HEIGHT / 1000)
-			line:SetEndPoint("TOPLEFT", ink, b[1] * WIDTH / 1000, -b[2] * HEIGHT / 1000)
+			line:SetStartPoint("TOPLEFT", ink, X(a[1]), -Y(a[2]))
+			line:SetEndPoint("TOPLEFT", ink, X(b[1]), -Y(b[2]))
 			line:Show()
 		end
 	end
@@ -269,7 +308,7 @@ local function DrawInk()
 			local mark = win.marks[i == 1 and 1 or 2]
 			if x and (i == 1 or i == #RT.points) and x >= 0 and x <= 1000 and y >= 0 and y <= 1000 then
 				mark:ClearAllPoints()
-				mark:SetPoint("CENTER", win.ink, "TOPLEFT", x * WIDTH / 1000, -y * HEIGHT / 1000)
+				mark:SetPoint("CENTER", win.ink, "TOPLEFT", X(x), -Y(y))
 				mark:Show()
 			end
 		end
@@ -279,11 +318,90 @@ local function DrawInk()
 	end
 	-- A pale band shows how far from the route a quest may be.
 	local across = RT.MapWidth(map)
-	DrawLines(win.band, reach, false, across and 2 * RT.width / across * WIDTH or 1)
+	DrawLines(win.band, reach, false, across and 2 * RT.width / across * WIDTH * zoom or 1)
+end
+
+---------------------------------------------------------------- names and landmarks
+local icons = {} -- landmarks on the map now: { x, y, mark }
+
+local function DrawLabels()
+	local layer = win.names
+	local nIcons, nNames, taken, used = 0, 0, {}, {}
+	icons = {}
+	local function Icon(mark, x, y)
+		nIcons = nIcons + 1
+		local t = layer.icons[nIcons]
+		if not t then
+			t = layer:CreateTexture(nil, "ARTWORK")
+			layer.icons[nIcons] = t
+		end
+		t:SetTexture("Interface\\AddOns\\GotQuests\\Art\\" .. mark.icon)
+		t:SetSize(16, 16)
+		t:ClearAllPoints()
+		t:SetPoint("CENTER", layer, "TOPLEFT", X(x), -Y(y))
+		t:Show()
+		table.insert(icons, { x = x, y = y, mark = mark })
+	end
+	-- Write a name unless it would run into one that's already there.
+	local function Name(text, x, y, below, color)
+		if not text or used[text] then return end
+		local f = layer.names[nNames + 1]
+		if not f then
+			f = T.Label(layer, "", "small")
+			f:SetShadowColor(0, 0, 0, 1)
+			layer.names[nNames + 1] = f
+		end
+		f:SetText(text)
+		local w, px, py = f:GetStringWidth() / 2 + 3, X(x), Y(y) + below
+		for _, r in ipairs(taken) do
+			if math.abs(px - r[1]) < w + r[3] and math.abs(py - r[2]) < 12 then return f:Hide() end
+		end
+		nNames = nNames + 1
+		used[text] = true
+		table.insert(taken, { px, py, w })
+		f:SetTextColor(unpack(color))
+		f:ClearAllPoints()
+		f:SetPoint("CENTER", layer, "TOPLEFT", px, -py)
+		f:Show()
+	end
+	if ns.db.mapLabels then
+		local big = IsContinent(map)
+		if big then
+			for _, area in ipairs(M.areas or {}) do
+				local spot = Continent(area[1]) == map and OnThisMap(area[1], { { 500, 500 } })[1]
+				if spot then Name(area[2], spot[1], spot[2], 0, T.gold) end
+			end
+		end
+		local towns = {}
+		for _, mark in ipairs(ns.labels.Landmarks()) do
+			-- Inns would crowd a continent.
+			local spot = (mark.kind ~= "I" or not big) and OnThisMap(mark.map, { { mark.x, mark.y } })[1]
+			if spot then
+				Icon(mark, spot[1], spot[2])
+				if mark.kind == "D" then
+					Name(mark.name, spot[1], spot[2], 13, { 0.87, 0.74, 1 })
+				elseif mark.name then
+					table.insert(towns, { mark.name, spot })
+				end
+			end
+		end
+		for _, town in ipairs(towns) do Name(town[1], town[2][1], town[2][2], 13, T.text) end
+		if not big then
+			local at = map
+			for _, p in ipairs(ns.labels.Places(map, function() if map == at then DrawLabels() end end)) do
+				Name(p.name, p.x, p.y, 0, T.text)
+			end
+		end
+	end
+	for i = nIcons + 1, #layer.icons do layer.icons[i]:Hide() end
+	for i = nNames + 1, #layer.names do layer.names[i]:Hide() end
+	win.labels:SetActive(ns.db.mapLabels)
 end
 
 local function DrawDots()
 	local layer = win.dots
+	-- Dots grow a little with the zoom. Zones are small on a continent, so there they stay small.
+	local grow = IsContinent(map) and 0.6 + zoom * 0.04 or 1 + (zoom - 1) * 0.12
 	for i, d in ipairs(dots) do
 		local t = layer.pool[i]
 		if not t then
@@ -292,10 +410,10 @@ local function DrawDots()
 			layer.pool[i] = t
 		end
 		local hovered = hoverQuest and d.ids[hoverQuest]
-		local size = (d.start and 12 or 6) + (hovered and 5 or 0)
+		local size = (d.start and 12 or 6) * grow + (hovered and 5 or 0)
 		t:SetSize(size, size)
 		t:ClearAllPoints()
-		t:SetPoint("CENTER", layer, "TOPLEFT", d.x * WIDTH / 1000, -d.y * HEIGHT / 1000)
+		t:SetPoint("CENTER", layer, "TOPLEFT", X(d.x), -Y(d.y))
 		t:SetVertexColor(unpack(hovered and { 1, 1, 1 } or COLOR[d.kind]))
 		local bright = hovered or (not hoverQuest and ((tool == "loop" and not value) or d.inside))
 		t:SetAlpha(bright and 1 or 0.25)
@@ -332,7 +450,7 @@ end
 -- Add a quest's spots of one kind to the dots. Quests at the same spot share a dot.
 local function Mark(at, id, kind, part, spotList, big, isInside)
 	for _, p in ipairs(spotList) do
-		local key = part .. math.floor(p[1] / 8) .. "," .. math.floor(p[2] / 12)
+		local key = part .. math.floor(p[1] * zoom / 8) .. "," .. math.floor(p[2] * zoom / 12)
 		local d = at[key]
 		if not d then
 			d = { x = p[1], y = p[2], ids = {}, kind = kind, start = big, part = part }
@@ -392,10 +510,11 @@ local function ListRoute()
 		q.kind = Kind(q.state)
 		q.text = RT.ValueText(q.value)
 		q.faded = q.kind == "open" and not chosen[q.id] -- more than fit in one request
-		local where = Spots(q.id, map)
-		if where and not q.faded then
-			Mark(at, q.id, q.kind, "e", where.e, true, true)
-			Mark(at, q.id, q.kind, "o", where.o, false, true)
+		if not q.faded then
+			for from, where in pairs((M.Places(q.id))) do
+				Mark(at, q.id, q.kind, "e", OnThisMap(from, where.e), true, true)
+				Mark(at, q.id, q.kind, "o", OnThisMap(from, where.o), false, true)
+			end
 		end
 	end
 	win.count:SetText(("Along the way: %d"):format(#list))
@@ -403,7 +522,8 @@ local function ListRoute()
 	if #RT.points == 0 then
 		text = "Click where you start, or press Start from me."
 	elseif #RT.points == 1 then
-		text = "Now click where you're going. You can switch maps first."
+		text = IsContinent(map) and "Now click where you're going."
+			or "Now click where you're going. Another zone? Use Continent."
 	elseif #list == 0 then
 		text = broken and "Nothing found. The sea crossing itself doesn't count."
 			or RT.focus == "gear" and "No upgrades for you on this route. Try a wider reach."
@@ -429,6 +549,8 @@ function M.Refresh()
 	win.route:SetActive(tool == "route")
 	win.question:SetText(tool == "loop" and "Quests that" or "Best for")
 	win.options:SetShown(tool == "route")
+	win.travel:SetShown(tool == "route" and (IsContinent(map) and lastZone or Continent(map)) ~= nil)
+	win.travel:SetText(IsContinent(map) and "Back to zone" or "Continent")
 	win.handIn:SetChecked(RT.handIn)
 	local list, open, text = {}, 0, "Loading quests..."
 	dots, best = {}, {}
@@ -470,6 +592,8 @@ function M.Refresh()
 	win.pick:SetUsable(drawn and open > 0)
 	win.clear:SetUsable(drawn)
 	win.undo:SetUsable(#RT.points > 0)
+	win.follow:SetText(ns.follow.Active() and "Stop" or "Follow")
+	win.follow:SetUsable(ns.follow.Active() or #RT.points > 1)
 end
 
 -- What the request buttons ask for.
@@ -478,22 +602,85 @@ local function Target()
 	return { kind = "L", value = table.concat(best, ","), label = "Your route" }
 end
 
+---------------------------------------------------------------- zooming and moving
+local function Place()
+	left = math.max(0, math.min(WIDTH * (zoom - 1), left))
+	top = math.max(0, math.min(HEIGHT * (zoom - 1), top))
+	win.board:ClearAllPoints()
+	win.board:SetPoint("TOPLEFT", win.canvas, "TOPLEFT", -left, top)
+end
+
+-- Zoom to a level, keeping the spot at pixel (x, y) of the view where it is.
+local settle = 0
+local function Zoom(to, x, y)
+	to = math.max(1, math.min(IsContinent(map) and MAX_ZOOM_CONTINENT or MAX_ZOOM, to))
+	if to < 1.05 then to = 1 end
+	if to == zoom then return end
+	left, top = (left + x) * to / zoom - x, (top + y) * to / zoom - y
+	zoom = to
+	win.board:SetSize(WIDTH * zoom, HEIGHT * zoom)
+	Place()
+	DrawArt()
+	DrawLabels()
+	DrawDots()
+	DrawInk()
+	win.zoomOut:SetUsable(zoom > 1)
+	win.zoomIn:SetUsable(zoom < (IsContinent(map) and MAX_ZOOM_CONTINENT or MAX_ZOOM))
+	win.fit:SetUsable(zoom > 1)
+	-- Dots that shared a spot can come apart now. Wait until the wheel stops for that.
+	settle = settle + 1
+	local mark = settle
+	ns.Timer.After(0.2, function() if mark == settle and not drawing then M.Refresh() end end)
+end
+
 local function SetMap(id)
+	if id ~= map then
+		zoom, left, top = 1, 0, 0
+		win.board:SetSize(WIDTH, HEIGHT)
+		Place()
+		win.zoomOut:SetUsable(false)
+		win.zoomIn:SetUsable(true)
+		win.fit:SetUsable(false)
+	end
 	map, value, drawing = id, nil, nil
+	win.where:SetText("")
+	if not IsContinent(id) then lastZone = id end
 	win.list:SetVerticalScroll(0)
 	DrawArt()
+	DrawLabels()
 	M.Refresh()
+end
+
+-- Swap between a zone and its continent, which opens zoomed in on that zone.
+local function Travel()
+	if IsContinent(map) then return SetMap(lastZone) end
+	local zone, to = map, Continent(map)
+	if not to then return end
+	SetMap(to)
+	local c, x1, y1 = RT.ToWorld(zone, 0, 0)
+	local _, x2, y2 = RT.ToWorld(zone, 1000, 1000)
+	if not c then return end
+	x1, y1 = RT.ToMap(to, { c = c, x = x1, y = y1 })
+	x2, y2 = RT.ToMap(to, { c = c, x = x2, y = y2 })
+	if not x1 or not x2 then return end
+	Zoom(1000 / (3 * math.max(x2 - x1, y2 - y1)), 0, 0) -- room for a zone on every side
+	left, top = X((x1 + x2) / 2) - WIDTH / 2, Y((y1 + y2) / 2) - HEIGHT / 2
+	Place()
 end
 
 M.Set = SetMap
 
--- Cursor position on the map, from 0 to 1000 each way.
-local function Cursor()
+-- Cursor position in the view, in pixels from its top left corner.
+local function Pixel()
 	local scale = win.canvas:GetEffectiveScale()
 	local x, y = GetCursorPosition()
-	x = (x / scale - win.canvas:GetLeft()) / WIDTH * 1000
-	y = (win.canvas:GetTop() - y / scale) / HEIGHT * 1000
-	return x, y
+	return x / scale - win.canvas:GetLeft(), win.canvas:GetTop() - y / scale
+end
+
+-- Cursor position on the map, from 0 to 1000 each way.
+local function Cursor()
+	local x, y = Pixel()
+	return (x + left) / (WIDTH * zoom) * 1000, (y + top) / (HEIGHT * zoom) * 1000
 end
 
 local function Clamp(v) return math.max(0, math.min(1000, v)) end
@@ -503,7 +690,7 @@ local function FinishRoute(points, small)
 	if small then
 		points = { points[1] }
 	else
-		points = Simplify(points, true)
+		points = Simplify(points, true, 20 / (zoom * zoom))
 	end
 	for _, p in ipairs(points) do
 		if not RT.Add(map, p[1], p[2]) then
@@ -525,7 +712,7 @@ local function Finish()
 		minX, maxX = math.min(minX, p[1]), math.max(maxX, p[1])
 		minY, maxY = math.min(minY, p[2]), math.max(maxY, p[2])
 	end
-	local small = maxX - minX < 15 and maxY - minY < 15
+	local small = maxX - minX < 15 / zoom and maxY - minY < 15 / zoom
 	win.list:SetVerticalScroll(0)
 	if tool == "route" then
 		table.insert(undo, #RT.points)
@@ -536,7 +723,7 @@ local function Finish()
 		value = nil
 	else
 		local text = ""
-		for _, p in ipairs(Simplify(points)) do text = text .. Encode(p[1], p[2]) end
+		for _, p in ipairs(Simplify(points, false, 20 / (zoom * zoom))) do text = text .. Encode(p[1], p[2]) end
 		value = mode .. "." .. map .. "." .. text
 	end
 	M.Refresh()
@@ -544,14 +731,28 @@ end
 
 -- Names of the quests under the cursor.
 local function Hover()
-	local spot, distance
+	local spot, distance, place, placeAt
 	if win.canvas:IsMouseOver() then
 		local x, y = Cursor()
+		local under
+		if IsContinent(map) then
+			local zone = C_Map.GetMapInfoAtPosition(map, x / 1000, y / 1000)
+			under = zone and zone.mapID ~= map and zone.name
+		else
+			under = ns.labels.At(map, x, y)
+		end
+		win.where:SetText(under or "")
 		for _, d in ipairs(dots) do
-			local dx, dy = (d.x - x) * WIDTH / 1000, (d.y - y) * HEIGHT / 1000
+			local dx, dy = X(d.x - x), Y(d.y - y)
 			local far = dx * dx + dy * dy
 			if far < 64 and (not distance or far < distance) then spot, distance = d, far end
 		end
+		for _, i in ipairs(icons) do
+			local dx, dy = X(i.x - x), Y(i.y - y)
+			local far = dx * dx + dy * dy
+			if far < 81 and (not placeAt or far < placeAt) then place, placeAt = i, far end
+		end
+		spot = spot or place
 	end
 	if spot == win.over then return end
 	win.over = spot
@@ -560,7 +761,16 @@ local function Hover()
 		return
 	end
 	GameTooltip:SetOwner(win.canvas, "ANCHOR_CURSOR_RIGHT")
-	GameTooltip:SetText(spot.part == "s" and "Quests start here" or spot.part == "e" and "Hand in here" or "Quest objective")
+	if place then
+		local m = place.mark
+		GameTooltip:SetText(m.name or m.what)
+		if m.name then GameTooltip:AddLine(m.what, 1, 1, 1) end
+		if m.detail then GameTooltip:AddLine(m.detail, 0.62, 0.72, 0.78) end
+		if spot == place then return GameTooltip:Show() end
+		GameTooltip:AddLine(" ")
+	end
+	local title = (spot.part == "s" and "Quests start here" or spot.part == "e" and "Hand in here" or "Quest objective")
+	if place then GameTooltip:AddLine(title, 1, 1, 1) else GameTooltip:SetText(title) end
 	local ids = {}
 	for id in pairs(spot.ids) do table.insert(ids, id) end
 	table.sort(ids)
@@ -574,14 +784,33 @@ local function Hover()
 	GameTooltip:Show()
 end
 
-local function Track()
+local function Pan()
+	if not IsMouseButtonDown("RightButton") then
+		panning = nil
+		return
+	end
+	local x, y = Pixel()
+	left, top = panning.left + panning.x - x, panning.top + panning.y - y
+	Place()
+end
+
+local function Track(_, elapsed)
+	if panning then return Pan() end
 	if not drawing then return Hover() end
 	-- Letting go outside the game window doesn't always reach us.
 	if not IsMouseButtonDown("LeftButton") then return Finish() end
-	local x, y = Cursor()
-	x, y = Clamp(x), Clamp(y)
+	-- Drawing past the edge moves the map along.
+	local px, py = Pixel()
+	local step = 300 * math.min(elapsed or 0, 0.1)
+	if zoom > 1 and (px < 0 or px > WIDTH or py < 0 or py > HEIGHT) then
+		left = left + (px < 0 and -step or px > WIDTH and step or 0)
+		top = top + (py < 0 and -step or py > HEIGHT and step or 0)
+		Place()
+	end
+	px, py = math.max(0, math.min(WIDTH, px)), math.max(0, math.min(HEIGHT, py))
+	local x, y = Clamp((px + left) / (WIDTH * zoom) * 1000), Clamp((py + top) / (HEIGHT * zoom) * 1000)
 	local last = drawing[#drawing]
-	local dx, dy = (x - last[1]) * WIDTH / 1000, (y - last[2]) * HEIGHT / 1000
+	local dx, dy = X(x - last[1]), Y(y - last[2])
 	if dx * dx + dy * dy >= 16 and #drawing < 400 then
 		table.insert(drawing, { x, y })
 		DrawInk()
@@ -600,8 +829,20 @@ local function Areas()
 			if a[2] ~= b[2] then return a[2] < b[2] end
 			return a[1] < b[1]
 		end)
+		-- Routes can use whole continents as well, listed first.
+		local seen = {}
+		M.areasAndContinents = {}
+		for _, area in ipairs(M.areas) do
+			local id = Continent(area[1])
+			if id and not seen[id] then
+				seen[id] = true
+				table.insert(M.areasAndContinents, { id, C_Map.GetMapInfo(id).name or "Continent" })
+			end
+		end
+		table.sort(M.areasAndContinents, function(a, b) return a[1] < b[1] end)
+		for _, area in ipairs(M.areas) do table.insert(M.areasAndContinents, area) end
 	end
-	return M.areas
+	return tool == "route" and M.areasAndContinents or M.areas
 end
 
 local function Build()
@@ -617,6 +858,8 @@ local function Build()
 		b:SetScript("OnClick", function()
 			tool, drawing = key, nil
 			win.list:SetVerticalScroll(0)
+			-- Loops need a zone.
+			if key == "loop" and IsContinent(map) then return SetMap(lastZone or Areas()[1][1]) end
 			M.Refresh()
 		end)
 		return b
@@ -648,13 +891,19 @@ local function Build()
 	local back = canvas:CreateTexture(nil, "BACKGROUND")
 	back:SetAllPoints()
 	back:SetColorTexture(0.01, 0.03, 0.06, 1)
+	-- The map itself is on a board that can be bigger than the canvas and slides around in it.
+	local board = CreateFrame("Frame", nil, canvas)
+	board:SetSize(WIDTH, HEIGHT)
+	board:SetPoint("TOPLEFT", canvas, "TOPLEFT", 0, 0)
+	win.board = board
 	local function Layer(level)
-		local f = CreateFrame("Frame", nil, canvas)
+		local f = CreateFrame("Frame", nil, board)
 		f:SetAllPoints()
 		f:SetFrameLevel(canvas:GetFrameLevel() + level)
 		return f
 	end
-	win.art, win.band, win.dots, win.ink = Layer(1), Layer(2), Layer(3), Layer(4)
+	win.art, win.band, win.names, win.dots, win.ink = Layer(1), Layer(2), Layer(3), Layer(4), Layer(5)
+	win.names.icons, win.names.names = {}, {}
 	win.art.tiles, win.dots.pool, win.ink.lines, win.band.lines = {}, {}, {}, {}
 	win.ink.color, win.band.color = { 1, 0.92, 0.45, 0.95 }, { 0.37, 0.89, 0.82, 0.16 }
 	win.marks = {}
@@ -673,7 +922,13 @@ local function Build()
 	win.noArt = T.Label(win.art, "The game has no picture of this map.", "normal", T.muted)
 	win.noArt:SetPoint("CENTER")
 	canvas:SetScript("OnMouseDown", function(_, button)
-		if button ~= "LeftButton" then return end
+		if button == "RightButton" and not drawing then
+			local x, y = Pixel()
+			panning = { x = x, y = y, left = left, top = top }
+			GameTooltip:Hide()
+			win.over = nil
+		end
+		if button ~= "LeftButton" or panning then return end
 		local x, y = Cursor()
 		if tool == "loop" then value = nil end
 		drawing = { { Clamp(x), Clamp(y) } }
@@ -681,9 +936,43 @@ local function Build()
 		win.over = nil
 		M.Refresh()
 	end)
-	canvas:SetScript("OnMouseUp", ns.Guarded(Finish))
+	canvas:SetScript("OnMouseUp", ns.Guarded(function(_, button)
+		if button == "LeftButton" then Finish() elseif button == "RightButton" then panning = nil end
+	end))
+	canvas:EnableMouseWheel(true)
+	canvas:SetScript("OnMouseWheel", ns.Guarded(function(_, delta)
+		if panning then return end
+		local x, y = Pixel()
+		Zoom(zoom * (delta > 0 and 1.25 or 0.8), x, y)
+	end))
+	-- Zoom buttons in the corner, and a reminder of how to move
+	local tools = CreateFrame("Frame", nil, canvas)
+	tools:SetAllPoints()
+	tools:SetFrameLevel(canvas:GetFrameLevel() + 8)
+	local function ZoomButton(label, x, width, action)
+		local b = T.Button(tools, label, width, 22)
+		b:SetPoint("TOPRIGHT", x, -6)
+		b:SetScript("OnClick", action)
+		return b
+	end
+	win.zoomIn = ZoomButton("+", -72, 24, function() Zoom(zoom * 1.5, WIDTH / 2, HEIGHT / 2) end)
+	win.zoomOut = ZoomButton("-", -46, 24, function() Zoom(zoom / 1.5, WIDTH / 2, HEIGHT / 2) end)
+	win.fit = ZoomButton("Fit", -6, 38, function() Zoom(1, 0, 0) end)
+	win.labels = T.Button(tools, "Labels", 54, 22)
+	win.labels:SetPoint("TOPRIGHT", -100, -6)
+	win.labels:SetScript("OnClick", function()
+		ns.db.mapLabels = not ns.db.mapLabels
+		DrawLabels()
+	end)
+	win.travel = T.Button(tools, "Continent", 96, 22)
+	win.travel:SetPoint("TOPLEFT", 6, -6)
+	win.travel:SetScript("OnClick", Travel)
+	win.where = T.Label(tools, "", "normal", T.gold) -- zone under the cursor
+	win.where:SetPoint("TOP", 0, -10)
+	local hint = T.Label(tools, "Mouse wheel: zoom.  Right-drag: move.", "small")
+	hint:SetPoint("BOTTOMLEFT", 8, 6)
 	canvas:SetScript("OnUpdate", ns.Guarded(Track))
-	win:SetScript("OnHide", function() drawing, hoverQuest, win.over = nil, nil, nil end)
+	win:SetScript("OnHide", function() drawing, panning, hoverQuest, win.over = nil, nil, nil, nil end)
 
 	win.count = T.Label(body, "", "small", T.gold)
 	win.count:SetPoint("TOPLEFT", 602, -40)
@@ -709,7 +998,9 @@ local function Build()
 	win.pick:SetScript("OnClick", function() ns.ShowTarget(Target()) end)
 	win.ask = T.Button(body, "Request all", 212, 26, true)
 	win.ask:SetPoint("TOPLEFT", 598, -457)
-	win.ask:SetScript("OnClick", function() ns.Request(Target()) end)
+	win.ask:SetScript("OnClick", function() ns.Request(Target())
+		if tool == "route" and ns.requester.Active() then ns.follow.AfterRequest() end
+	end)
 
 	-- Route settings, below the map
 	local options = CreateFrame("Frame", nil, body)
@@ -720,8 +1011,9 @@ local function Build()
 	me:SetPoint("TOPLEFT", 14, 0)
 	me:SetScript("OnClick", function()
 		local here = ns.MyMap()
+		if IsContinent(map) and Continent(here) == map then here = map end -- stay on this view
 		local at = C_Map.GetPlayerMapPosition(here, "player")
-		if not at or not perMap[here] then return ns.Print("The game doesn't say where you are right now.") end
+		if not at or not (perMap[here] or here == map) then return ns.Print("The game doesn't say where you are right now.") end
 		RT.Clear()
 		undo = { 0 }
 		RT.Add(here, at.x * 1000, at.y * 1000)
@@ -746,6 +1038,13 @@ local function Build()
 		M.Refresh()
 	end, "Only quests you can also hand in on this route, after doing them. Turn this off to include quests you'd hand in somewhere else later.")
 	win.handIn:SetPoint("TOPLEFT", 342, -2)
+	-- A checklist and an arrow for the quests I have on this route
+	win.follow = T.Button(options, "Follow", 80, 22, true)
+	win.follow:SetPoint("TOPLEFT", 510, 0)
+	win.follow:SetScript("OnClick", function()
+		if ns.follow.Active() then ns.follow.Stop() else ns.follow.Start() end
+		M.Refresh()
+	end)
 end
 
 function ns.ShowMap()
@@ -760,6 +1059,7 @@ function ns.ShowMap()
 		SetMap(here)
 	else
 		DrawArt() -- there may be newly explored parts
+		DrawLabels()
 		M.Refresh()
 	end
 end

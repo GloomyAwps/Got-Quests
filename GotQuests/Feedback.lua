@@ -13,7 +13,7 @@ function ns.BugReport()
 	local _, class = UnitClass("player")
 	local req = ns.requester.Get()
 	local out = {
-		"Got Quests? " .. Meta("Version"),
+		"Got Quests? " .. ns.RELEASE,
 		("Game: %s (%s), %s"):format(version, build, GetLocale()),
 		("Character: level %d %s, %s"):format(UnitLevel("player"), class or "?", UnitFactionGroup("player") or "?"),
 		("Zone: %s"):format(map and map.name or "?"),
