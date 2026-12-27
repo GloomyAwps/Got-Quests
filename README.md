@@ -4,7 +4,7 @@
 
 A World of Warcraft: Forever addon that gets you the quests you need from players who already have them. Pick a dungeon, an area, a loop on the map or a route, and it finds other players with the addon, invites them, and shares the quests automatically.
 
-**Download:** [CurseForge](https://www.curseforge.com/wow/addons/got-quests)
+**Download:** [CurseForge](https://www.curseforge.com/wow/addons/got-quests) or [GitHub releases](https://github.com/GloomyAwps/Got-Quests/releases)
 
 ## Install by hand
 
@@ -12,7 +12,7 @@ Copy the `GotQuests` folder into `World of Warcraft\_forever_\Interface\AddOns`,
 
 ## Bugs and ideas
 
-Open an issue here or leave a comment on CurseForge. The **Feedback** button in the addon writes a short report you can paste in.
+[Open an issue](https://github.com/GloomyAwps/Got-Quests/issues) or leave a comment on CurseForge. The **Feedback** button in the addon writes a short report you can paste in.
 
 ## What's in here
 
