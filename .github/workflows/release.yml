@@ -1,0 +1,77 @@
+# When the version in GotQuests.toc changes on main, test the addon and publish that version
+# on CurseForge and as a GitHub release, with its notes from CHANGELOG.md.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: check tests the CurseForge token, publish uploads the current version again
+        type: choice
+        options: [check, publish]
+        default: check
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      CF_API_KEY: ${{ secrets.CF_API_KEY }}
+      GH_TOKEN: ${{ github.token }}
+      ACTION: ${{ inputs.action }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the addon
+        run: |
+          pip install --quiet lupa
+          for seed in 1 2 3; do
+            python tools/test.py $seed > result.txt 2>&1 || { tail -30 result.txt; exit 1; }
+            grep FAIL result.txt && exit 1
+            grep ' 0 failed' result.txt
+          done
+
+      - name: Look at the version
+        id: v
+        run: |
+          version=$(python tools/release.py version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check the CurseForge token
+        if: env.ACTION == 'check'
+        run: python tools/release.py check
+
+      - name: Package
+        if: env.ACTION != 'check' && (steps.v.outputs.new == 'true' || env.ACTION == 'publish')
+        run: |
+          python tools/release.py zip
+          python tools/release.py notes > notes.md
+
+      # CurseForge goes first: if it fails there is no GitHub release yet, so running this
+      # again tries both.
+      - name: Publish on CurseForge
+        if: env.ACTION != 'check' && (steps.v.outputs.new == 'true' || env.ACTION == 'publish')
+        run: |
+          if [ -z "$CF_API_KEY" ] || ! grep -q '^## X-Curse-Project-ID: *[0-9]' GotQuests/GotQuests.toc; then
+            echo "::notice::Not sent to CurseForge: the CF_API_KEY secret or the project number is missing."
+          else
+            python tools/release.py upload
+          fi
+
+      - name: Publish on GitHub
+        if: env.ACTION != 'check' && steps.v.outputs.new == 'true'
+        run: |
+          gh release create "v${{ steps.v.outputs.version }}" GotQuests.zip --target "$GITHUB_SHA" \
+            --title "Got Quests? ${{ steps.v.outputs.version }}" --notes-file notes.md
