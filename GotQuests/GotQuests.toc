@@ -1,0 +1,33 @@
+## Interface: 16001
+## Title: Got Quests?
+## Notes: Request every shareable quest for a dungeon, area or level range. Finds players who have them, groups you up and shares automatically.
+## Author: Gloomy Awps
+## X-License: GPL-3.0
+## X-Website: https://www.curseforge.com/wow/addons/got-quests
+## Version: 0.14.0
+## SavedVariables: GotQuestsDB
+## IconTexture: Interface\AddOns\GotQuests\Logo
+## AddonCompartmentFunc: GotQuests_OnCompartmentClick
+
+Core.lua
+Theme.lua
+Feedback.lua
+Dungeons.lua
+Zones.lua
+Quests.lua
+Net.lua
+Helper.lua
+Requester.lua
+Layer.lua
+Sharer.lua
+AskChat.lua
+QuestData.lua
+QuestText.lua
+QuestMap.lua
+Browser.lua
+Tooltip.lua
+Route.lua
+Map.lua
+UI.lua
+Welcome.lua
+Minimap.lua
