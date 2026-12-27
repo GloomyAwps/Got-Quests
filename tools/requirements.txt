@@ -1,0 +1,4 @@
+lupa
+pillow
+cairosvg
+cbor2

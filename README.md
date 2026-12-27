@@ -1,0 +1,48 @@
+<p align="center"><img src="docs/logo.png" width="160" alt="Got Quests? logo"></p>
+
+# Got Quests?
+
+A World of Warcraft: Forever addon that gets you the quests you need from players who already have them. Pick a dungeon, an area, a loop on the map or a route, and it finds other players with the addon, invites them, and shares the quests automatically.
+
+**Download:** [CurseForge](https://www.curseforge.com/wow/addons/got-quests)
+
+## Install by hand
+
+Copy the `GotQuests` folder into `World of Warcraft\_forever_\Interface\AddOns`, then restart the game. Type `/gq` to open it.
+
+## Bugs and ideas
+
+Open an issue here or leave a comment on CurseForge. The **Feedback** button in the addon writes a short report you can paste in.
+
+## What's in here
+
+| Folder | What it is |
+| --- | --- |
+| `GotQuests/` | The addon itself, exactly as released |
+| `tools/` | Tests, and the scripts that made the quest data and artwork |
+| `docs/` | The logo |
+
+The main files in `GotQuests/`:
+
+| File | What it does |
+| --- | --- |
+| `Net.lua` | Messages between players with the addon |
+| `Requester.lua` | Asking for quests, inviting helpers and receiving quests |
+| `Helper.lua` | Answering requests, joining and sharing |
+| `Layer.lua` | Handling players on different layers |
+| `UI.lua`, `Browser.lua`, `Map.lua`, `Route.lua` | The main menu, quest list, map and routes |
+| `QuestData.lua`, `QuestText.lua`, `QuestMap.lua` | The built-in quest data |
+
+## Tools
+
+You need Python 3 and `pip install -r tools/requirements.txt`.
+
+- `python tools/test.py` runs the addon on a pretend server with several players.
+- `python tools/preview.py main` draws a rough picture of a page without the game.
+- `python tools/build_quests.py <AddOns folder>`, then `python tools/build_map.py <AddOns folder>`, rebuild the quest data. The folder needs Questie and QuestieDB in it.
+
+## License
+
+GNU General Public License, version 3. See [LICENSE](LICENSE).
+
+The quest data is derived from [QuestieDB](https://github.com/Questie/QuestieDB) and [Questie](https://github.com/Questie/Questie), by the Questie team and contributors. Details are in [GotQuests/LICENSE.md](GotQuests/LICENSE.md). Got Quests? is not affiliated with or endorsed by Questie.
