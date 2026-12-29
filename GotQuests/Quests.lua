@@ -64,6 +64,9 @@ end
 
 function ns.PassesFilter(q, target)
 	if target and (target.kind == "Q" or target.kind == "L") then return true end -- asked for by name
+	if q.record and not ns.db.useMinMoney then -- don't ask the server for gold nobody wants to know
+		return not ns.db.useMinXP or ns.browser.XP(q.record) >= ns.db.minXP
+	end
 	local xp, money, unknown = ns.Rewards(q)
 	return (not ns.db.useMinXP or xp >= ns.db.minXP)
 		and (not ns.db.useMinMoney or (not unknown and money >= ns.db.minMoney)), unknown

@@ -167,6 +167,7 @@ local function Build()
 			ui.list:SetVerticalScroll(0)
 			ns.Refresh()
 		end)
+		if t[1] == "map" then b:HookScript("OnEnter", ns.Guarded(ns.map.Prepare)) end
 		ui.tabs[t[1]] = b
 	end
 	Label("Search, or type any quest name", 16, -64, "small", T.muted)
@@ -652,6 +653,7 @@ SlashCmdList.GOTQUESTS = function(msg)
 		return ns.ShowWelcome()
 	end
 	if msg == "bug" or msg == "feedback" then return ns.ShowFeedback() end
+	if msg == "collect" then return ns.browser.Collect() end
 	if msg == "minimap" then return ns.ToggleMinimapButton() end
 	if msg == "debug" then
 		local net = ns.net

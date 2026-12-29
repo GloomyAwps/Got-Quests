@@ -44,7 +44,26 @@ end
 local function IsMe(name) return name == MyName() or name == (UnitName("player")) end
 
 ---------------------------------------------------------------- sending
-local function Push(item) table.insert(net.queue, item) end
+-- The game lets only about one message a second through once we've sent a few, so the order
+-- matters: 1 = part of a share under way, 2 = asking around, 3 = saying hello, 4 = channels.
+local function Push(item)
+	item.rank = item.rank or 1
+	local at = #net.queue + 1
+	while at > 1 and net.queue[at - 1].rank > item.rank do at = at - 1 end
+	table.insert(net.queue, at, item)
+end
+
+-- How many players are still to be asked, and forget about the rest of them.
+function net.Asking()
+	local n = 0
+	for _, item in ipairs(net.queue) do if item.rank == 2 then n = n + 1 end end
+	return n
+end
+function net.StopAsking()
+	for i = #net.queue, 1, -1 do
+		if net.queue[i].rank == 2 and net.queue[i].request then table.remove(net.queue, i) end
+	end
+end
 
 local whispered = {} -- [name] = time, to recognise "no such player" answers
 
@@ -77,7 +96,7 @@ local function Pump()
 		net.holdUntil = now + 1.5
 		-- Channel messages rarely arrive anyway: never let them hold up the whispers.
 		if item.dist == "CHANNEL" then
-			if item.tries <= 3 then table.insert(net.queue, item) end
+			if item.tries <= 3 then Push(item) end
 		elseif item.tries <= (item.dist == "WHISPER" and 15 or 5) then
 			table.insert(net.queue, 1, item)
 		end
@@ -88,6 +107,10 @@ local function Encode(...)
 	local parts = { ... }
 	for i, v in ipairs(parts) do parts[i] = tostring(v):gsub("%^", "") end
 	return table.concat(parts, SEP)
+end
+
+local function Hello(name, back)
+	Push({ msg = Encode("H", back), dist = "WHISPER", target = name, at = GetTime(), rank = 3 })
 end
 
 function net.Whisper(target, ...)
@@ -327,22 +350,23 @@ end
 -- is called right away with the longest it can take, and again once the lists are read.
 function net.Broadcast(onWait, ...)
 	local msg = Encode(...)
+	local request = (...) == "R"
 	local sent, count = {}, 0
 	local function whisper(name)
 		if not name or sent[name] or IsMe(name) or Unreachable(name) then return end
 		sent[name], count = true, count + 1
-		Push({ msg = msg, dist = "WHISPER", target = name, at = GetTime() })
+		Push({ msg = msg, dist = "WHISPER", target = name, at = GetTime(), rank = 2, request = request })
 	end
 
 	-- People we know of don't have to wait for the lists.
 	local accounts = {}
-	if IsInGuild() then Push({ msg = msg, dist = "GUILD", at = GetTime() }) end
+	if IsInGuild() then Push({ msg = msg, dist = "GUILD", at = GetTime(), rank = 2, request = request }) end
 	EachFriend(whisper, function(id, name) table.insert(accounts, { id = id, name = name }) end)
 	-- Battle.net messages don't carry a character name, so say who to answer.
 	for _, a in ipairs(accounts) do
 		if not (a.name and sent[a.name]) then
 			count = count + 1
-			Push({ msg = "B" .. SEP .. MyName() .. SEP .. msg, dist = "BNET", target = a.id, at = GetTime() })
+			Push({ msg = "B" .. SEP .. MyName() .. SEP .. msg, dist = "BNET", target = a.id, at = GetTime(), rank = 2, request = request })
 		end
 	end
 	for name, at in pairs(net.seen) do
@@ -363,14 +387,14 @@ function net.Broadcast(onWait, ...)
 		for _, room in ipairs(rooms) do
 			if room.works ~= false and net.ChannelIndex(room) then
 				room.echoes[msg] = true
-				Push({ msg = msg, dist = "CHANNEL", room = room, at = GetTime() })
+				Push({ msg = msg, dist = "CHANNEL", room = room, at = GetTime(), rank = 4 })
 				ns.Timer.After(4, function()
 					if room.echoes[msg] then room.echoes[msg], room.works = nil, false end -- never came back
 				end)
 			end
 		end
 		net.found = net.found .. (", asked %d"):format(count)
-		if onWait then onWait(#net.queue * 0.2 + math.max(0, (net.holdUntil or 0) - GetTime())) end
+		if onWait then onWait(net.Asking() * 0.2 + math.max(0, (net.holdUntil or 0) - GetTime())) end
 	end)
 end
 
@@ -378,7 +402,7 @@ end
 function net.BroadcastIfCheap(...)
 	for _, room in ipairs(rooms) do
 		if room.works and net.ChannelIndex(room) then
-			return Push({ msg = Encode(...), dist = "CHANNEL", room = room, at = GetTime() })
+			return Push({ msg = Encode(...), dist = "CHANNEL", room = room, at = GetTime(), rank = 4 })
 		end
 	end
 end
@@ -414,7 +438,7 @@ ns.On("CHAT_MSG_CHANNEL_JOIN", function(_, name, _, _, _, _, _, _, baseName)
 	for _ in pairs(net.seen) do count = count + 1 end
 	if math.random() * count < 8 then
 		ns.Timer.After(1 + math.random() * 6, function()
-			if net.seen[name] then net.Whisper(name, "H", 0) end
+			if net.seen[name] then Hello(name, 0) end
 		end)
 	end
 end)
@@ -508,19 +532,28 @@ local greeted = {}
 net.handlers.H = function(sender, dist, back)
 	if dist ~= "WHISPER" or back ~= "1" or (greeted[sender] and GetTime() - greeted[sender] < 30) then return end
 	greeted[sender] = GetTime()
-	net.Whisper(sender, "H", 0)
+	Hello(sender, 0)
 end
 
--- After a login or /reload: ask the people we met lately, newest first, whether they're here.
-local function SayHello()
+-- Keep the 100 players we heard from last, so the saved settings stay small.
+local function TidyKnown()
 	local names = {}
 	for name, at in pairs(ns.db.known) do
 		if time() - at > 3 * 86400 then ns.db.known[name] = nil else table.insert(names, name) end
 	end
 	table.sort(names, function(a, b) return ns.db.known[a] > ns.db.known[b] end)
+	for i = 101, #names do ns.db.known[names[i]] = nil end
+end
+ns.On("PLAYER_LOGOUT", TidyKnown)
+
+-- After a login or /reload: ask the people we met lately, newest first, whether they're here.
+local function SayHello()
+	TidyKnown()
+	local names = {}
+	for name in pairs(ns.db.known) do table.insert(names, name) end
+	table.sort(names, function(a, b) return ns.db.known[a] > ns.db.known[b] end)
 	for i, name in ipairs(names) do
-		if i > 100 then ns.db.known[name] = nil end
-		if i <= 30 and not IsMe(name) then net.Whisper(name, "H", 1) end
+		if i <= 30 and not IsMe(name) then Hello(name, 1) end
 	end
 end
 

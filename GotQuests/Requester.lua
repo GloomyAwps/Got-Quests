@@ -75,6 +75,7 @@ local function Finish(message)
 		end
 	end
 	req.state, req.current, req.endedAt = "done", nil, GetTime()
+	net.StopAsking()
 	for _, h in pairs(req.helpers) do
 		if h.state == "joined" or h.state == "invited" then
 			net.Whisper(h.sender, "D", req.id, ns.db.release and 1 or 0)
@@ -344,8 +345,12 @@ local function Tick()
 	end
 	if req.state == "searching" then
 		-- The game can slow down our messages; give the last one asked time to answer.
-		if #net.queue > 0 and now - req.started < 30 then req.collectUntil = math.max(req.collectUntil, now + 5) end
+		-- With many players online, stop asking around once someone can help.
+		if net.Asking() > 0 and now - req.started < (next(req.helpers) and 12 or 30) then
+			req.collectUntil = math.max(req.collectUntil, now + 5)
+		end
 		if now < req.collectUntil then return Status(req.status) end
+		net.StopAsking()
 		net.BroadcastIfCheap("X", req.id)
 		req.state = "sharing"
 		Filter()

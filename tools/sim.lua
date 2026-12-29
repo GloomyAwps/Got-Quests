@@ -105,7 +105,7 @@ function World(opt)
       if W.opt.cap and k>=W.opt.cap then return end local i=4 local used={} for _,v in pairs(c.chans) do used[v]=true end while used[i] do i=i+1 end c.chans[n]=i for _,m in ipairs(W.order) do if m~=c and m.chans[n] then after(.2,function() fire(m,"CHAT_MSG_CHANNEL_JOIN","",shownas(c),"","9. "..n,"","",0,9,n) end) end end end
     e.ListChannelByName=function() error("ListChannelByName is blocked for addons") end
     e.Enum={SendAddonMessageResult={Success=0,AddonMessageThrottle=3,ChannelThrottle=8}}
-    e.C_ChatInfo={GetChannelRosterInfo=function(i,n) return c.roster[row(i)][n] end,InChatMessagingLockdown=function() return c.boss or false end,SendChatMessage=function(m,k,_,ch) c.said={m,k,ch} end,RegisterAddonMessagePrefix=function() end,SendAddonMessage=function(p,m,d,t)
+    e.C_ChatInfo={GetChannelRosterInfo=function(i,n) return c.roster[row(i)][n] end,InChatMessagingLockdown=function() return c.boss or false end,SendChatMessage=function(m,k,_,ch) c.said={m,k,ch} local _,links=m:gsub("|Hquest:","") if links>(c.maxlinks or 99) or c.mute then return end fire(c,"CHAT_MSG_"..k,m,c.name,"","","","",0,ch or 0,"",0,1,c.guid) end,RegisterAddonMessagePrefix=function() end,SendAddonMessage=function(p,m,d,t)
       assert(#m<=255,"message too long"); assert(#p<=16); assert(not c.boss,"sent during a boss fight") assert(not c.instance or d~="CHANNEL","channel in a dungeon")
       W.log[#W.log+1]=("%.1f %s %s %s %s"):format(now,c.name,d,tostring(t),m)
       if W.opt.throttle and math.random()<.3 then return 3 end
@@ -358,6 +358,36 @@ do -- one color scheme everywhere
     for _,r in ipairs(B.ForTarget({kind="Z",value="Durotar"})) do me.done[r.id]=true end ns.Refresh() check(tag.."area complete",same(row("Durotar").name.tc,want(T.green))) check(tag.."legend",(f.legend.shown and true or false)==not plain)
     ns.ToggleBrowser() W.run(2) local w=env.GotQuestsBrowserFrame local ok,n=true,0 for _,r in ipairs(w.rows) do if r.shown and r.record then n=n+1 ok=ok and same(r.cells.name.tc,ns.QuestColor(r.record.id)) end end check(tag.."All quests page",ok and n>5 and (w.legend.shown and true or false)==not plain,n)
     ns.ShowMap() W.run(3) local m=env.GotQuestsMapFrame check(tag.."map",(m.legend.shown and true or false)==not plain) for _,r in ipairs(m.list.rows) do if r.shown then ok=ok and same(r.name.tc,ns.QuestColor(r.id)) end end check(tag.."map list",ok) end
+end
+do -- performance and big crowds
+  local W=World{data=true,horde=true} local me=W.add("Me",{map=1411}) me.level=20 W.run(16) local env,ns=me.env,me.env.ns local M,B=ns.map,ns.browser
+  local sent=0 local real=env.C_QuestLog.RequestLoadQuestByID env.C_QuestLog.RequestLoadQuestByID=function(id) sent=sent+1 return real(id) end env.HaveQuestRewardData=function() return false end env.GetQuestLogRewardMoney=function() return 0 end
+  ask(me,"") W.run(6) M.Prepare() W.run(3) check("speed: map data is read in the background",ns.questMap==nil and #M.AllQuests()>3000,#M.AllQuests())
+  local t=os.clock() ns.ShowMap() check("speed: map opens",env.GotQuestsMapFrame.shown and #env.GotQuestsMapFrame.list.rows>0) env.GotQuestsMapFrame:Hide() sent=0 ns.ShowMap() W.run(20) check("speed: map asks for no gold rewards",sent==0,sent)
+  ns.ToggleBrowser() W.run(30) check("speed: All quests only loads what is on screen",sent>0 and sent<=30,sent) B.sort="money" B.Query() W.run(10) check("speed: sorting by gold loads the rest",sent>100,sent)
+  local W=World{data=true,horde=true} local me=W.add("Me",{map=1411}) W.run(16) ask(me,"") me.env.ns.ShowMap() check("speed: map opened at once still works",#me.env.ns.map.AllQuests()>3000)
+  local n=0 me.env.geterrorhandler=function() return function() n=n+1 end end local tick=me.env.C_Timer.NewTicker(.1,me.env.ns.Guarded(function() error("again") end)) W.run(60) check("errors: shown once, not every tick",n==1,n)
+  local known=me.env.ns.db.known for i=1,500 do known["Player "..i]=me.env.time()-i end W.fire(me,"PLAYER_LOGOUT") local left=0 for _ in pairs(known) do left=left+1 end check("crowd: remembers only the last 100",left==100 and known["Player 1"] and not known["Player 400"],left)
+end
+do -- sixty players online, and the game lets one message a second through
+  local W=World{nochannel=true,notice=true} local me=W.add("Me",{map=1}) for i=1,60 do W.add("Crowd "..i,{map=2,quests=i%20==0 and {Q(1)} or {}}) end W.run(25)
+  local send,credit,last=me.env.C_ChatInfo.SendAddonMessage,10,nil me.env.C_ChatInfo.SendAddonMessage=function(...) local now=me.env.GetTime() credit=math.min(10,credit+(now-(last or now))) last=now if credit<1 then return me.env.Enum.SendAddonMessageResult.AddonMessageThrottle end credit=credit-1 return send(...) end
+  me.env.ns.net.queue={} ask(me,"dm") local took for i=1,60 do W.run(1) if not took and has(me,1) then took=i end end check("crowd: quest arrives soon",took and took<=40,took) check("crowd: stops asking afterwards",me.env.ns.net.Asking()==0,me.env.ns.net.Asking())
+end
+do -- gold rewards are asked once and kept
+  local W=World{data=true,horde=true} local me=W.add("Me",{map=1411}) me.level=20 local env=me.env local have,sent={},0 env.HaveQuestRewardData=function(id) return have[id] or false end env.GetQuestLogRewardMoney=function(id) return have[id] and id%3*50 or 0 end
+  env.C_QuestLog.RequestLoadQuestByID=function(id) sent=sent+1 if id==2 or (id==5 and sent<3000) then return end after(.3,function() have[id]=true W.fire(me,"QUEST_DATA_LOAD_RESULT",id,true) end) end
+  W.run(16) local ns=env.ns local B=ns.browser local amounts,odd=0,nil for id,v in pairs(ns.builtInMoney) do amounts=amounts+1 if v<0 or v>1e6 then odd=id end end check("gold data: comes with the addon",amounts>3000 and not odd,odd or amounts) for id in pairs(ns.builtInMoney) do ns.builtInMoney[id]=nil end env.SlashCmdList.GOTQUESTS("collect") W.run(400) local n=0 for _ in pairs(ns.db.money) do n=n+1 end check("gold data: everything collected",n>4000,n) check("gold data: slow ones are asked again",ns.db.money[5]==100) check("gold data: no answer stays unknown",ns.db.money[2]==nil)
+  sent=0 have={} env.SlashCmdList.GOTQUESTS("list") B.sort="money" B.Query() W.run(20) check("gold data: next time nothing is asked again",sent<=1,sent) have[7]=true env.GetQuestLogRewardMoney=function(id) return id==7 and 777 or 0 end W.fire(me,"QUEST_DATA_LOAD_RESULT",7,true) check("gold data: patch changes are noticed",B.Money(B.Record(7))==777)
+  ns.db.money[7]=nil ns.builtInMoney[7]=777 W.fire(me,"QUEST_DATA_LOAD_RESULT",7,true) check("gold data: built-in ones aren't saved twice",ns.db.money[7]==nil and B.Money(B.Record(7))==777) me.level=60 env.GetQuestLogRewardMoney=function() return 9999 end W.fire(me,"QUEST_DATA_LOAD_RESULT",7,true) check("gold data: level 60 gold isn't kept",ns.db.money[7]==nil)
+end
+do -- chat messages that the game throws away
+  local function try(max,mute) local W=World{data=true} local me=W.add("Me",{}) me.level=20 W.run(16) ask(me,"dm") me.env.ns.requester.Finish("Stopped.") W.run(5) me.env.ns.Refresh() local ns,f=me.env.ns,me.env.GotQuestsFrame me.maxlinks=max me.mute=mute
+    local clicks=0 for i=1,4 do me.said=nil f.nearby.scripts.OnClick(f.nearby,"LeftButton") if me.said then clicks=clicks+1 end W.run(4) if ns.chatResult:find"arrived, style" and not ns.chatResult:find"not" then break end end return clicks,ns,me,f,W end
+  local n,ns=try(99) check("chat check: links go through at once",n==1 and ns.db.chatStyle==nil,n) local n,ns,me=try(1) check("chat check: one link on the second click",n==2 and ns.db.chatStyle==2 and me.said[1]:find"|Hquest" and me.said[1]:find"more",me.said and me.said[1])
+  local n,ns,me=try(0) check("chat check: plain names on the third",n==3 and ns.db.chatStyle==3 and not me.said[1]:find"|H" and me.said[1]:find"%[",me.said and me.said[1]) print("      "..me.said[1])
+  local n,ns,me,f,W=try(0,true) check("chat check: nothing gets through",ns.chatResult:find"did not arrive, style 3",ns.chatResult) me.mute=nil me.said=nil f.nearby.scripts.OnClick(f.nearby,"RightButton") check("chat check: can retry at once after a failure",me.said and me.said[2]=="YELL",ns.chatResult)
+  me.boss=true me.said=nil f.nearby.scripts.OnClick(f.nearby,"LeftButton") check("chat check: not during a lockdown",me.said==nil)
 end
 do -- what I can take
   local W=World{data=true} local me=W.add("Me",{map=1436}) W.run(16) local B=me.env.ns.browser me.env.ns.ShowMap() W.run(3) local function why(id) return B.Barrier(B.Record(id)) end local function st(id) return me.env.ns.Preview(B.Record(id)).state end

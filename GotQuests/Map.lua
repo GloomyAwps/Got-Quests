@@ -32,12 +32,22 @@ local function Encode(x, y, fine)
 	return out
 end
 
+-- Many quests share the same spots, so each spot and each list of them is stored only once.
+-- Never change what comes out of Decode, except with `fine`.
+local known, lists = {}, {}
 local function Decode(text, fine)
+	if not fine and lists[text] then return lists[text] end
 	local out = {}
-	for x, y in text:gmatch(fine and "(%w%w%w)(%w%w%w)" or "(%w%w)(%w%w)") do
-		local scale = fine and 46 or 1
-		table.insert(out, { tonumber(x, 36) / scale, tonumber(y, 36) / scale })
+	for code in text:gmatch(fine and "%w%w%w%w%w%w" or "%w%w%w%w") do
+		local p = known[code]
+		if not p then
+			local half, scale = fine and 3 or 2, fine and 46 or 1
+			p = { tonumber(code:sub(1, half), 36) / scale, tonumber(code:sub(half + 1), 36) / scale }
+			if not fine then known[code] = p end
+		end
+		out[#out + 1] = p
 	end
+	if not fine then lists[text] = out end
 	return out
 end
 
@@ -49,9 +59,14 @@ local perMap    -- [mapID] = list of quest IDs
 local spots = {}
 local gear, lost = {}, {} -- [questID] = gear rewards; number of objectives with no known spot
 
-local function Load()
-	if raw then return end
-	raw, perMap, everyId = {}, {}, {}
+-- Reading the data takes a moment, so it is done in small steps in the background once the
+-- quest list is there. Whoever needs it earlier gets the rest at once.
+local loader, loaded, stepEnds
+local function Breathe()
+	if stepEnds and debugprofilestop() > stepEnds then coroutine.yield() end
+end
+
+local function Read()
 	for _, block in ipairs(ns.questMap) do
 		for id, line in block:gmatch("(%d+)|([^\n]+)") do
 			id = tonumber(id)
@@ -62,9 +77,46 @@ local function Load()
 				perMap[map] = perMap[map] or {}
 				table.insert(perMap[map], id)
 			end
+			Breathe()
 		end
 	end
-	ns.questMap = nil
+	ns.questMap, loaded = nil, true
+end
+
+local function Resume()
+	if not loader then
+		raw, perMap, everyId = {}, {}, {}
+		loader = coroutine.create(Read)
+	end
+	local ok, err = coroutine.resume(loader)
+	if not ok then error(err, 0) end
+end
+
+local function Load()
+	if loaded then return end
+	stepEnds = nil
+	while not loaded do Resume() end
+end
+
+-- Do a little of `work` each frame until it says it is done.
+local function Spread(work)
+	local function Step()
+		if not work(debugprofilestop() + 4) then ns.Timer.After(0, Step) end -- milliseconds
+	end
+	Step()
+end
+
+local warming
+function M.Warm()
+	if warming then return end
+	warming = true
+	Spread(function(ends)
+		if loaded then return true end
+		stepEnds = ends
+		Resume()
+		stepEnds = nil
+		return loaded
+	end)
 end
 
 function M.AllQuests()
@@ -81,12 +133,20 @@ function M.Places(id)
 		local places, items, missing = raw[id]:match("^([^|]*)|([^|]*)|([^|]*)$")
 		spots[id], gear[id], lost[id] = {}, items, tonumber(missing) or 0
 		for m, starts, goals, ends in places:gmatch("(%d+),(%w*),([%w.]*),(%w*)") do
-			local at = { s = Decode(starts), o = {}, groups = {}, e = Decode(ends) }
+			local at = { s = Decode(starts), groups = {}, e = Decode(ends) }
 			for group in goals:gmatch("%w+") do
 				local list = Decode(group:sub(2))
 				at.groups[tonumber(group:sub(1, 1), 36)] = list
-				for _, p in ipairs(list) do table.insert(at.o, p) end
+				if not at.o then
+					at.o = list
+				else -- several objectives: one list with all of them
+					local all = {}
+					for _, p in ipairs(at.o) do all[#all + 1] = p end
+					for _, p in ipairs(list) do all[#all + 1] = p end
+					at.o = all
+				end
 			end
+			at.o = at.o or Decode("")
 			spots[id][tonumber(m)] = at
 		end
 	end
@@ -116,6 +176,28 @@ local function Continent(zone)
 		end
 	end
 	return parents[zone] or nil
+end
+
+-- The mouse is on a Map button: get the spots around me ready before the click.
+local prepared = {}
+function M.Prepare()
+	if not loaded then return end
+	local here = Continent(ns.MyMap())
+	if not here or prepared[here] then return end
+	prepared[here] = true
+	local ids, at = {}, 1
+	for zone, list in pairs(perMap) do
+		if Continent(zone) == here then
+			for _, id in ipairs(list) do ids[#ids + 1] = id end
+		end
+	end
+	Spread(function(ends)
+		while ids[at] and debugprofilestop() < ends do
+			M.Places(ids[at])
+			at = at + 1
+		end
+		return not ids[at]
+	end)
 end
 
 local function IsContinent(id)

@@ -18,6 +18,7 @@ function ns.BugReport()
 		("Character: level %d %s, %s"):format(UnitLevel("player"), class or "?", UnitFactionGroup("player") or "?"),
 		("Zone: %s"):format(map and map.name or "?"),
 		("Network: %s, channel messages %s"):format(ns.net.Describe(), tostring(ns.net.ChannelWorks())),
+		"Chat: " .. ns.chatResult,
 	}
 	if req then
 		local count = {}

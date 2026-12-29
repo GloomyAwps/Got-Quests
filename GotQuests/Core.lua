@@ -5,7 +5,7 @@ ns.VERSION = 3 -- protocol version, bump when messages change incompatibly
 
 -- Same as in the .toc. Kept here too because the game only rereads the .toc when it restarts,
 -- and after a /reload this has to say what is really running.
-ns.RELEASE = "0.19.12"
+ns.RELEASE = "0.19.15"
 
 ns.LOGO = "Interface\\AddOns\\GotQuests\\Logo"
 
@@ -13,6 +13,8 @@ ns.defaults = {
 	help = true,      -- answer other players' requests
 	autoJoin = false, -- accept the invite automatically when helping
 	asked = false,    -- has the player chosen whether to help strangers? No helping until then
+	-- chatStyle: how plain a chat message must be for the game to let it through (AskChat.lua)
+	money = {},       -- [questID] = gold reward in copper, for those not in QuestMoney.lua
 	known = {},       -- [name] = when we last heard from this addon user, to say hello after a login
 	sameZone = false, -- only invite helpers who are in my zone
 	release = true,   -- let helpers go when my request is finished
@@ -36,11 +38,16 @@ function ns.IsSecret(v)
 end
 
 -- Remember the addon's latest error for bug reports, then let the game show it as usual.
+local shownAt = {} -- [message] = when it was last shown
 local function OnError(message)
 	if ns.db then
 		ns.db.lastError = { text = tostring(message):sub(1, 400), time = date("%Y-%m-%d %H:%M"),
 			version = ns.RELEASE }
 	end
+	-- Something that fails every second must not bury the player in the same error.
+	local key, now = tostring(message), GetTime()
+	if shownAt[key] and now - shownAt[key] < 300 then return end
+	shownAt[key] = now
 	geterrorhandler()(message)
 end
 

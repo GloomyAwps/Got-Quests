@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.19.15
+- Fixed: "Ask nearby" (left-click to say, right-click to yell) sometimes sent nothing.
+
 ## 0.19.12
 
 Finding other players

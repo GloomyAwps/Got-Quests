@@ -111,6 +111,7 @@ function B.Load()
 			B.Query()
 			if ns.Refresh then ns.Refresh() end
 			ns.map.Refresh()
+			ns.map.Warm()
 		else
 			ns.Timer.After(0, step)
 		end
@@ -133,18 +134,35 @@ function B.XP(r)
 	return math.floor(xp / step + 0.5) * step
 end
 
--- Copper, or nil while the game hasn't told us yet.
-local money, asked, queue = {}, {}, {}
-function B.Money(r)
-	if money[r.id] then return money[r.id] end
-	local amount = GetQuestLogRewardMoney(r.id) or 0
-	if amount > 0 or HaveQuestRewardData(r.id) then
-		money[r.id] = amount
-		return amount
+-- Copper, or nil while the game hasn't told us yet. Quest data has no gold in it, so each
+-- amount is asked from the game once and then kept: in ns.builtInMoney (QuestMoney.lua) for
+-- those that come with the addon, and in the saved settings for the rest.
+ns.builtInMoney = ns.builtInMoney or {} -- a new file is only read after restarting the game
+local asked, queue = {}, {}
+local MAX_LEVEL = 60 -- from there on rewards include gold instead of XP, so don't keep those
+local atMax = {}
+
+-- Take over what the game knows about this quest now.
+local function Learn(id)
+	local amount = GetQuestLogRewardMoney(id) or 0
+	if ns.IsSecret(amount) or not (amount > 0 or HaveQuestRewardData(id)) then return end
+	if UnitLevel("player") >= MAX_LEVEL then
+		atMax[id] = amount
+	elseif (ns.db.money[id] or ns.builtInMoney[id]) ~= amount then
+		ns.db.money[id] = amount
 	end
+	return amount
 end
 
+function B.Money(r)
+	return atMax[r.id] or ns.db.money[r.id] or ns.builtInMoney[r.id] or Learn(r.id)
+end
+
+-- Only when the whole list is filtered or sorted by gold; otherwise just what's on screen.
+function B.NeedsMoney() return B.minMoney > 0 or B.sort == "money" end
+
 function B.LoadMoney()
+	if not B.NeedsMoney() then return end
 	local sent = 0
 	while B.queueAt and B.queueAt <= #queue and sent < 2 do
 		local r = queue[B.queueAt]
@@ -168,8 +186,52 @@ function B.Want(r)
 end
 
 ns.On("QUEST_DATA_LOAD_RESULT", function(id)
+	if byId[id] then Learn(id) end -- also when we have it: a patch may have changed it
 	if asked[id] then B.dirty, B.moneyArrived = true, true end
 end)
+
+-- Ask for every amount we don't have yet, for building QuestMoney.lua.
+local collecting
+function B.Collect()
+	if collecting then return ns.Print("Already collecting: %d to go.", #collecting) end
+	if UnitLevel("player") >= MAX_LEVEL then return ns.Print("Use a character below level %d for this.", MAX_LEVEL) end
+	B.Load()
+	if B.state ~= "ready" then return ns.Timer.After(1, B.Collect) end
+	local function Missing()
+		local out = {}
+		for _, r in ipairs(records) do
+			if not B.Money(r) then table.insert(out, r.id) end
+		end
+		return out
+	end
+	collecting = Missing()
+	local round, total = 1, #collecting
+	ns.Print("Collecting gold rewards for %d quests. This takes about %d minutes; you can keep playing.",
+		total, math.max(1, math.ceil(total / 20 / 60)))
+	local function Step()
+		if collecting.wait then
+			if GetTime() < collecting.wait then return ns.Timer.After(1, Step) end
+			collecting = Missing()
+			if #collecting > 0 and round < 3 then
+				round = round + 1
+			else
+				ns.Print("Done: %d of %d collected. Type /reload to save them.", total - #collecting, total)
+				collecting = nil
+				return
+			end
+		end
+		for _ = 1, 2 do
+			local id = table.remove(collecting)
+			if id then
+				C_QuestLog.RequestLoadQuestByID(id)
+				if round == 1 and #collecting > 0 and #collecting % 1000 == 0 then ns.Print("%d to go...", #collecting) end
+			end
+		end
+		if #collecting == 0 then collecting.wait = GetTime() + 10 end
+		ns.Timer.After(0.1, Step)
+	end
+	Step()
+end
 
 function B.Record(id) return byId[id] end
 
@@ -635,6 +697,7 @@ function B.Draw()
 			row:ClearAllPoints()
 			row:SetPoint("TOPLEFT", 0, -(first + i - 1) * ROW)
 			local m, xp = B.Money(r), B.XP(r)
+			if m == nil then B.Want(r) end
 			row.cells.level:SetText(tostring(r.level))
 			row.cells.name:SetText(r.name)
 			row.cells.area:SetText(r.area)
@@ -670,7 +733,7 @@ function B.Refresh()
 	if B.state == "ready" then
 		win.message:SetText(#results == 0 and "No quests match." or "")
 		local text = BreakUpLargeNumbers(#results) .. " quests"
-		if B.unknownMoney > 0 then
+		if B.unknownMoney > 0 and B.NeedsMoney() then
 			text = ("%s   (still loading gold rewards for %d)"):format(text, B.unknownMoney)
 		end
 		win.count:SetText(text)
@@ -706,7 +769,7 @@ end
 
 ns.Timer.NewTicker(0.1, function()
 	if win and win:IsShown() and B.state == "ready" then B.LoadMoney() end
-	local id = table.remove(wanted, 1)
+	local id = table.remove(wanted) -- newest first: that is what is on screen
 	if id then
 		C_QuestLog.RequestLoadQuestByID(id)
 		-- Some quests never get an answer: stop calling those "loading".
