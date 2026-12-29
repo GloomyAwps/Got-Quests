@@ -17,11 +17,11 @@ end
 
 local STATE = {
 	found = "|cff80a6b8Waiting|r", sharing = "|cffffd76bSharing...|r",
-	got = "|cff5fe3d2Received|r", failed = "|cffff7a5cSkipped|r",
+	got = "|cffffed4dReceived|r", failed = "|cffff7a5cSkipped|r",
 	-- Known quests nobody has been asked for yet, or that nobody had
-	ready = "|cffffd76bCan request|r", maybe = "|cffffe9b0Can try|r", none = "|cff80a6b8Nobody had it|r", asking = "|cff80a6b8Asking...|r",
-	have = "|cff5fe3d2You have it|r", done = "|cff80a6b8Completed|r",
-	low = "|cffff7a5cLevel too low|r", chain = "|cffff9a5cChain not started|r", chaining = "|cffffb347Chain started|r",
+	ready = "|cffffffffCan request|r", maybe = "|cffffe9b0Can try|r", none = "|cff80a6b8Nobody had it|r", asking = "|cff80a6b8Asking...|r",
+	have = "|cffffed4dYou have it|r", done = "|cff7ddb6bCompleted|r",
+	low = "|cffff7a5cLevel too low|r", barred = "|cff80a6b8Not available|r", chain = "|cffff9a5cChain not started|r", chaining = "|cffffb347Chain started|r",
 }
 
 local function SetRowCount(list, count, factory)
@@ -45,6 +45,25 @@ local function DungeonRow(parent)
 	b.name:SetPoint("RIGHT", b.level, "LEFT", -4, 0)
 	b.name:SetJustifyH("LEFT")
 	b.name:SetWordWrap(false)
+	b:SetScript("OnEnter", function(self)
+		if self.target.kind == "A" then return end
+		local progress, done, have, total = ns.browser.Progress(self.target)
+		if not total then return end
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(self.name:GetText())
+		local theirs = ns.browser.NotForUs(self.target)
+		if theirs then
+			local ours = UnitFactionGroup("player") or "?"
+			GameTooltip:AddLine(theirs == "all" and ("No quests for the %s here"):format(ours)
+				or ("Nearly all quests here are for the %s"):format(ours == "Horde" and "Alliance" or "Horde"), unpack(T.orange))
+			if theirs == "all" then return GameTooltip:Show() end
+		end
+		GameTooltip:AddLine(total == 0 and "No quests for you here" or ("%d of %d quests completed"):format(done, total),
+			unpack(progress == "done" and T.green or T.text))
+		if have > 0 then GameTooltip:AddLine(("%d in your log"):format(have), unpack(T.yellow)) end
+		GameTooltip:Show()
+	end)
+	b:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	b:SetScript("OnClick", function(self)
 		selected = self.target
 		ns.Refresh()
@@ -88,7 +107,7 @@ local function QuestRow(parent)
 	f:SetScript("OnEnter", function(self)
 		ns.browser.Tooltip(self, ns.browser.Record(self.id), function() return ns.browser.Record(self.id) end)
 	end)
-	f:SetScript("OnLeave", function() GameTooltip:SetMinimumWidth(0) GameTooltip:Hide() end)
+	f:SetScript("OnLeave", ns.browser.LeaveTooltip)
 	return f
 end
 
@@ -98,7 +117,7 @@ local SORTS = {
 }
 
 local function Build()
-	ui = T.Window("GotQuestsFrame", "Got Quests?", 616, 558, "HIGH")
+	ui = T.Window("GotQuestsFrame", "Got Quests?", 616, 582, "HIGH")
 	T.AddPage(ui)
 	ns.AddFeedbackButton(ui)
 	ui:SetPoint("CENTER")
@@ -110,9 +129,9 @@ local function Build()
 		return f
 	end
 	local function Input(x, y, width, letters, numeric, onChange)
-		local e = T.Input(body, width, letters, numeric, function(text)
+		local e = T.Input(body, width, letters, numeric, function(text, typed)
 			if not ui.ready then return end
-			onChange(text)
+			onChange(text, typed)
 			ns.Refresh()
 		end)
 		e:SetPoint("TOPLEFT", x, y)
@@ -122,11 +141,17 @@ local function Build()
 		ui.checks[key] = T.Check(body, label, ns.db[key], function(on)
 			ns.db[key] = on
 			if key == "help" or key == "autoJoin" then ns.db.asked = true end
+			if key == "plain" then ns.follow.Refresh() end
 			ns.Refresh()
 		end, tip)
 		ui.checks[key]:SetPoint("TOPLEFT", x, y)
 	end
 	ui.checks = {}
+	-- Typing an amount switches its filter on, and emptying the box switches it off.
+	local function Switch(key, on)
+		ns.db[key] = on
+		ui.checks[key]:SetChecked(on)
+	end
 
 	-- Left: what to ask for
 	ui.tabs = {}
@@ -149,6 +174,13 @@ local function Build()
 	T.Panel(body, 14, -104, 244, 238)
 	ui.list = T.Scroll(body, 218, 230)
 	ui.list:SetPoint("TOPLEFT", 18, -108)
+	-- What the dungeon colors mean, along the bottom of the list
+	ui.legend = T.Legend(body)
+	ui.legend:SetPoint("TOPLEFT", 24, -311)
+	local rule = ui.legend:CreateTexture(nil, "ARTWORK")
+	rule:SetColorTexture(0.37, 0.89, 0.82, 0.25)
+	rule:SetSize(232, 1)
+	rule:SetPoint("TOPLEFT", -4, 5)
 
 	-- Right: results
 	ui.heading = Label("", 270, -34, "large", T.gold)
@@ -247,9 +279,16 @@ local function Build()
 	ui.ask:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
 	CheckBox("useMinXP", "Min XP", "Only show and request quests that award at least this much XP.", 16, -386)
-	local xp = Input(82, -384, 48, 6, true, function(text) ns.db.minXP = tonumber(text) or 0 end)
-	CheckBox("useMinMoney", "Min gold", "Only show and request quests that award at least this much money. A plain number means gold; you can also type 50s or 1g 20s.", 138, -386)
-	local money = Input(210, -384, 48, 12, false, function(text) ns.db.minMoney = ns.ParseMoney(text) end)
+	local xp = Input(82, -384, 48, 6, true, function(text, typed)
+		ns.db.minXP = tonumber(text) or 0
+		if typed then Switch("useMinXP", ns.db.minXP > 0) end
+	end)
+	CheckBox("useMinMoney", "Min gold", "Only show and request quests that award at least this much money. A plain number means gold, so 0.03 is 3 silver. You can also type 3s, 50c or 1g 20s.", 138, -386)
+	local money = T.Money(Input(210, -384, 48, 12, false, function(text, typed)
+		ns.db.minMoney = ns.ParseMoney(text)
+		if typed then Switch("useMinMoney", ns.db.minMoney > 0) end
+	end))
+	ui.minMoney = money
 	if ns.db.minXP > 0 then xp:SetText(tostring(ns.db.minXP)) end
 	if ns.db.minMoney > 0 then money:SetText(ns.FormatMoney(ns.db.minMoney)) end
 
@@ -263,6 +302,9 @@ local function Build()
 	CheckBox("sameZone", "Only invite helpers in my zone", "Group members can share quests from any distance, so you normally want this off. Turn it on to only group with people in your zone.", 304, -430)
 	CheckBox("release", "Helpers auto-leave when done", "On: players who joined to share quests with you leave your group by themselves once your request ends.\n\nOff: they stay, so you can run the dungeon together.\n\nNobody is kicked, and people who were already in your group always stay.", 304, -454)
 
+	CheckBox("legend", "Show color legend", "Explains the name colors under the list, on the All quests page and on the map.", 16, -478)
+	CheckBox("plain", "Plain white names", "Show all dungeon, area and quest names in white instead of coloring them by your progress.", 304, -478)
+
 	-- Block list: pick a name to block or unblock it
 	ui.block = T.Dropdown(body, 180, function()
 		local out = {}
@@ -275,7 +317,7 @@ local function Build()
 		if not guid then return end
 		if ns.db.blocked[guid] then ns.Unblock(guid) else ns.Block(guid, ns.lastHelped.name) end
 	end)
-	ui.block:SetPoint("TOPLEFT", 14, -480)
+	ui.block:SetPoint("TOPLEFT", 14, -504)
 	ui.block.label:SetText("Blocked players")
 	-- What I'm still looking for: pick one to stop
 	ui.looking = T.Dropdown(body, 290, function()
@@ -288,7 +330,7 @@ local function Build()
 	end, function() end, function(id)
 		if id == "all" then ns.watch.Clear() elseif id then ns.watch.Remove(id) end
 	end)
-	ui.looking:SetPoint("TOPLEFT", 304, -480)
+	ui.looking:SetPoint("TOPLEFT", 304, -504)
 	ui.online = T.Label(ui, "", "small", T.muted)
 	ui.online:SetPoint("BOTTOMLEFT", 18, 14)
 	ui.chosen, ui.open = {}, {}
@@ -322,7 +364,7 @@ local function Targets()
 	return out
 end
 
-local ORDER = { sharing = 1, found = 2, ready = 3, maybe = 3.5, asking = 3, got = 4, failed = 5, none = 6, low = 8, chaining = 6.5, chain = 7, have = 9, done = 10 }
+local ORDER = { sharing = 1, found = 2, ready = 3, maybe = 3.5, asking = 3, got = 4, failed = 5, none = 6, low = 8, barred = 8.5, chaining = 6.5, chain = 7, have = 9, done = 10 }
 local MAX_ROWS = 100
 
 -- The built-in quests for a target. Cached, because it means looking through thousands.
@@ -352,6 +394,8 @@ local function Preview(r)
 			return { id = r.id, level = r.level, state = started and "chaining" or "chain", record = r, first = first,
 				note = ("%d to do first. %s: %s"):format(#chain, onIt and "Now" or "Next", first.name) }
 		end
+		local why = UnitLevel("player") >= r.need and ns.browser.Barrier(r)
+		if why then return { id = r.id, level = r.level, state = "barred", record = r, note = why } end
 		state = UnitLevel("player") < r.need and "low" or r.share == "maybe" and "maybe" or "ready"
 	end
 	return { id = r.id, level = r.level, state = state, record = r }
@@ -395,17 +439,15 @@ function ns.Refresh()
 	local low, high = range.min, range.max
 	if low == 0 and high == 0 then low, high = UnitLevel("player"), UnitLevel("player") end
 	if high == 0 then high = 60 end
+	ui.legend:Update()
+	ui.list:SetHeight(ui.legend:IsShown() and 194 or 230)
 	SetRowCount(ui.list, #targets, DungeonRow)
 	for i, t in ipairs(targets) do
 		local row = ui.list.rows[i]
 		row.target = t.target
 		row.name:SetText(t.name)
 		row.level:SetText(t.min and (t.min .. "-" .. t.max) or "")
-		if t.min and (high < t.min or low > t.max) then
-			row.name:SetTextColor(unpack(T.muted))
-		else
-			row.name:SetTextColor(unpack(T.text))
-		end
+		row.name:SetTextColor(unpack(ns.PlaceColor(t.target, t.min)))
 		row.selected:SetShown(selected ~= nil and selected.kind == t.target.kind and selected.value == t.target.value)
 	end
 
@@ -419,13 +461,15 @@ function ns.Refresh()
 		and origin.min == shown.min and origin.max == shown.max
 	ui.heading:SetText(shown and (ns.TargetName(shown) .. (shown.kind == "P" and " (your loop)" or "") .. LevelText(shown)) or "Pick a dungeon or area")
 
-	local list, hidden = {}, 0
+	local list, hidden, loading = {}, 0, 0
 	local count = { ready = 0, maybe = 0, have = 0, done = 0, chain = 0, chaining = 0, solo = 0 }
 	local listed = {}
 	local function add(q, always)
 		if listed[q.id] then return end
 		listed[q.id] = true
-		if always or ns.PassesFilter(q, shown) then
+		local passes, unknown = ns.PassesFilter(q, shown)
+		if unknown and ns.db.useMinMoney then loading = loading + 1 end
+		if always or passes then
 			table.insert(list, q)
 			if count[q.state] then count[q.state] = count[q.state] + 1 end
 		else
@@ -500,7 +544,7 @@ function ns.Refresh()
 		hidden = hidden + #list - MAX_ROWS
 		for i = #list, MAX_ROWS + 1, -1 do list[i] = nil end
 	end
-	ui.hidden:SetText(hidden > 0 and (hidden .. " not shown") or "")
+	ui.hidden:SetText(loading > 0 and "Loading..." or hidden > 0 and (hidden .. " not shown") or "")
 	SetRowCount(ui.quests, #list, QuestRow)
 	ui.chosen, ui.open = {}, {}
 	for i, q in ipairs(list) do
@@ -513,8 +557,7 @@ function ns.Refresh()
 		row.selected:SetShown(row.canTick and ticked[q.id] or false)
 		if row.canTick then table.insert(ui.open, q.id) end
 		if row.canTick and ticked[q.id] and #ui.chosen < 20 then table.insert(ui.chosen, q.id) end
-		row.title:SetTextColor(unpack((q.state == "done" or q.state == "low") and T.muted
-			or (q.state == "have" or q.state == "got") and T.teal or T.gold))
+		row.title:SetTextColor(unpack(ns.QuestColor(q.id)))
 		row.title:SetText(ns.QuestTitle(q.id))
 		row.state:SetText(row.canTick and ns.watch.Has(q.id) and "|cff5fe3d2Looking...|r" or STATE[q.state])
 		local xp, money = ns.Rewards(q)
@@ -539,7 +582,7 @@ function ns.Refresh()
 	local looking = #ns.watch.List()
 	ui.looking.label:SetText(looking == 0 and "Not looking for any quests" or ("Looking for %d quest%s"):format(looking, looking == 1 and "" or "s"))
 	local online = ns.net.online
-	ui.online:SetText(not online and "" or online == 0 and "No other players online yet"
+	ui.online:SetText(not online and (ns.net.onlineAt and "Can't see who is online right now" or "Looking for players...") or online == 0 and "No other players found yet"
 		or ("%d other player%s online"):format(online, online == 1 and "" or "s"))
 	ui.share:SetText(ns.sharer.active and "Stop" or mine > 0 and ("Share mine (%d)"):format(mine) or "Share mine")
 	ui.share:SetUsable(ns.sharer.active or (mine > 0 and IsInGroup() and not active))
@@ -567,7 +610,7 @@ function ns.ShowMain()
 end
 
 -- Keep the number of players online up to date while the menu is open.
-ns.Timer.NewTicker(60, function()
+ns.Timer.NewTicker(15, function()
 	if ui and ui:IsShown() then ns.net.Count(ns.Refresh) end
 end)
 
@@ -612,8 +655,12 @@ SlashCmdList.GOTQUESTS = function(msg)
 	if msg == "minimap" then return ns.ToggleMinimapButton() end
 	if msg == "debug" then
 		local net = ns.net
-		return ns.Print("%s, channel messages=%s, queued=%d, restricted=%s",
-			net.Describe(), tostring(net.channelWorks), #net.queue, tostring(ns.Restricted()))
+		ns.Print("Looking for players...")
+		if ns.Restricted() then return ns.Print("Not possible right now (combat or dungeon rules).") end
+		return net.Count(function()
+			ns.Refresh()
+			ns.Print("%s, version %s, channel messages=%s, queued=%d", net.Describe(), ns.RELEASE, tostring(net.ChannelWorks()), #net.queue)
+		end)
 	end
 	-- "/gq westfall 10-15", "/gq dm" or "/gq 10-15"
 	local name, min, max = msg:match("^(.-)%s*(%d+)%s*%-%s*(%d+)$")

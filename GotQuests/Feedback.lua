@@ -17,7 +17,7 @@ function ns.BugReport()
 		("Game: %s (%s), %s"):format(version, build, GetLocale()),
 		("Character: level %d %s, %s"):format(UnitLevel("player"), class or "?", UnitFactionGroup("player") or "?"),
 		("Zone: %s"):format(map and map.name or "?"),
-		("Network: %s, channel messages %s"):format(ns.net.Describe(), tostring(ns.net.channelWorks)),
+		("Network: %s, channel messages %s"):format(ns.net.Describe(), tostring(ns.net.ChannelWorks())),
 	}
 	if req then
 		local count = {}

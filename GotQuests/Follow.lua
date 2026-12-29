@@ -56,7 +56,7 @@ local function Row(parent)
 	b:SetScript("OnEnter", function(self)
 		ns.browser.Tooltip(self, ns.browser.Record(self.step.id), function() return ns.browser.Record(self.step.id) end)
 	end)
-	b:SetScript("OnLeave", function() GameTooltip:SetMinimumWidth(0) GameTooltip:Hide() end)
+	b:SetScript("OnLeave", ns.browser.LeaveTooltip)
 	return b
 end
 
@@ -164,7 +164,7 @@ function F.Refresh()
 			text = ("%s (%d of %d)"):format(text, part[step.id], parts[step.id])
 		end
 		row.text:SetText(text)
-		row.text:SetTextColor(unpack(Done(step) and T.muted or step.kind == "in" and T.teal or T.text))
+		row.text:SetTextColor(unpack(ns.db.plain and T.white or Done(step) and T.green or ns.QuestColor(step.id)))
 		row:Show()
 	end
 	for i = #steps + 1, #win.list.rows do win.list.rows[i]:Hide() end

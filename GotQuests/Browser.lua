@@ -47,6 +47,16 @@ local function LoadAll()
 	local raceBit, classBit = RaceBit(raceID), 2 ^ ((classID or 1) - 1)
 	local horde = UnitFactionGroup("player") == "Horde"
 	local otherSide = horde and "1" or "2"
+	-- Some quests name races instead of a side: human, dwarf, night elf, gnome or
+	-- orc, undead, tauren, troll. Bits 32 and 33 are the races new in Forever.
+	local ourRaces = horde and { 1, 4, 5, 7, 33 } or { 0, 2, 3, 6, 32 }
+	local function NotOurs(races)
+		if races == 0 then return false end
+		for _, bit in ipairs(ourRaces) do
+			if HasBit(races, 2 ^ bit) then return false end
+		end
+		return true
+	end
 	local areaNames, areas, seen, n = {}, {}, {}, 0
 
 	for _, block in ipairs(ns.questData) do
@@ -68,7 +78,7 @@ local function LoadAll()
 				mine = side ~= otherSide and (races == 0 or HasBit(races, raceBit))
 					and (classes == 0 or HasBit(classes, classBit)),
 				giver = giver ~= "" and giver or nil, share = share == "1" or (share == "?" and "maybe"),
-				otherSide = side == otherSide,
+				otherSide = side == otherSide or NotOurs(races),
 				oneOf = oneOf ~= "" and oneOf or nil, allOf = allOf ~= "" and allOf or nil,
 				zone = zone, leadsTo = leadsTo ~= "" and leadsTo or nil,
 				search = (name .. " " .. area):lower() }
@@ -148,7 +158,8 @@ function B.LoadMoney()
 end
 
 -- Ask the game for one quest's money soon. Used by the request window.
-local wanted = {}
+local wanted, gaveUp = {}, {}
+function B.GaveUp(r) return gaveUp[r.id] end
 function B.Want(r)
 	if not asked[r.id] then
 		asked[r.id] = true
@@ -210,6 +221,173 @@ function B.ChainBefore(r)
 		step = Blocker(step)
 	end
 	return steps
+end
+
+---------------------------------------------------------------- other requirements
+local needs -- [questID] = its line from Needs.lua
+local function LoadNeeds()
+	needs = {}
+	for _, block in ipairs(ns.questNeeds) do
+		for id, line in block:gmatch("(%d+)|([^\n]+)") do needs[tonumber(id)] = line end
+	end
+	ns.questNeeds = nil
+end
+
+local function Taken(id) return C_QuestLog.IsOnQuest(id) or C_QuestLog.IsQuestFlaggedCompleted(id) end
+
+-- Factions that start out hostile. The others count as neutral until I've met them.
+local HOSTILE = { [87] = true, [576] = true, [910] = true }
+local function Standing(faction)
+	local data = C_Reputation.GetFactionDataByID(faction)
+	if data then return data.currentStanding, data.name end
+	return HOSTILE[faction] and -36000 or 0, "a faction"
+end
+
+-- One check per kind of requirement: return the reason when it isn't met.
+local CHECK = {
+	skill = function(v)
+		local line, rank = v:match("(%d+):(%d+)")
+		local info = C_SkillInfo.GetSkillLineInfoByID(tonumber(line))
+		if (info and info.rank or 0) < tonumber(rank) then
+			return ("Needs %s %s"):format(info and info.name or "a profession at", rank)
+		end
+	end,
+	spell = function(v) return not C_SpellBook.IsSpellKnown(tonumber(v)) and "Needs a skill you haven't learned" end,
+	nospell = function(v) return C_SpellBook.IsSpellKnown(tonumber(v)) and "Not needed any more" end,
+	rep = function(v)
+		local faction, least = v:match("(%d+):(%-?%d+)")
+		local standing, name = Standing(tonumber(faction))
+		return standing < tonumber(least) and "Needs more reputation with " .. name
+	end,
+	norep = function(v)
+		local faction, most = v:match("(%d+):(%-?%d+)")
+		local standing, name = Standing(tonumber(faction))
+		return standing >= tonumber(most) and "Your reputation is too high with " .. name
+	end,
+	max = function(v) return UnitLevel("player") > tonumber(v) and "Only up to level " .. v end,
+	closed = function(v)
+		for id in v:gmatch("%d+") do
+			if Taken(tonumber(id)) then return "Ruled out by " .. ns.QuestTitle(tonumber(id)) end
+		end
+	end,
+	["while"] = function(v)
+		for id in v:gmatch("%d+") do
+			if C_QuestLog.IsOnQuest(tonumber(id)) then return ("Finish %s first"):format(ns.QuestTitle(tonumber(id))) end
+		end
+	end,
+	during = function(v) return not C_QuestLog.IsOnQuest(tonumber(v)) and "Only during " .. ns.QuestTitle(tonumber(v)) end,
+	["until"] = function(v)
+		return C_QuestLog.IsQuestFlaggedCompleted(tonumber(v)) and "Gone after " .. ns.QuestTitle(tonumber(v))
+	end,
+	from = function(v) return not Taken(tonumber(v)) and "Needs " .. ns.QuestTitle(tonumber(v)) end,
+}
+
+-- Barriers that won't go away, or that mean the quest is for someone with another profession.
+local FOREVER = { closed = true, ["until"] = true, max = true, nospell = true, skill = true }
+
+-- Why I can't take a quest although my level and the earlier quests are fine, or nil. Second
+-- result: whether it is out of reach for good, more or less.
+function B.Barrier(r)
+	if not needs then LoadNeeds() end
+	for kind, value in (needs[r.id] or ""):gmatch("(%a+)=(%S+)") do
+		local why = CHECK[kind](value)
+		if why then return why, FOREVER[kind] or false end
+	end
+end
+
+-- All quests of a dungeon or area, kept because the lists ask for them all the time.
+-- `anyone` includes quests for other factions, races and classes.
+local kept, byArea = {}, nil
+local function QuestsOf(target, anyone)
+	local key = target.kind .. target.value .. (anyone and "*" or "")
+	if kept[key] then return kept[key] end
+	local out = {}
+	if target.kind == "D" then
+		out = B.ForTarget({ kind = "D", value = target.value }, anyone)
+	else
+		if not byArea then
+			byArea = {}
+			for _, r in ipairs(records) do
+				byArea[r.area] = byArea[r.area] or {}
+				table.insert(byArea[r.area], r)
+			end
+		end
+		for area, list in pairs(byArea) do
+			if ns.ZoneMatches(target.value, ns.Normalize(area)) then
+				for _, r in ipairs(list) do
+					if r.mine or anyone then table.insert(out, r) end
+				end
+			end
+		end
+	end
+	kept[key] = out
+	return out
+end
+
+-- How far I am with a dungeon's or area's quests: "done", "started" or nil, then how many are
+-- done, how many are in my log and how many there are. Quests out of reach for good don't count.
+function B.Progress(target)
+	if B.state ~= "ready" then return end
+	local done, have, total = 0, 0, 0
+	for _, r in ipairs(QuestsOf(target)) do
+		if C_QuestLog.IsQuestFlaggedCompleted(r.id) then
+			done, total = done + 1, total + 1
+		elseif C_QuestLog.IsOnQuest(r.id) then
+			have, total = have + 1, total + 1
+		elseif not select(2, B.Barrier(r)) then
+			total = total + 1
+		end
+	end
+	return total > 0 and done == total and "done" or done + have > 0 and "started" or nil, done, have, total
+end
+
+-- "all" when the quests to share here are only for the other faction, "most" for an area where
+-- at least nine in ten are, else false.
+local notForUs = {}
+function B.NotForUs(target)
+	if B.state ~= "ready" then return false end
+	local key = target.kind .. target.value
+	if notForUs[key] == nil then
+		local theirs, ours = 0, 0
+		for _, r in ipairs(QuestsOf(target, true)) do
+			if r.share and r.otherSide then theirs = theirs + 1 elseif r.share then ours = ours + 1 end
+		end
+		notForUs[key] = theirs > 0 and ours == 0 and "all"
+			or target.kind == "Z" and theirs > 0 and theirs >= ours * 9 and "most" or false
+	end
+	return notForUs[key]
+end
+
+---------------------------------------------------------------- name colors
+-- One scheme on every page: white not started, yellow in progress, green complete, red when
+-- my level is too low, orange when it's not for my faction. Or all white, if you prefer.
+function ns.QuestColor(id)
+	if ns.db.plain then return T.white end
+	local r = B.Record(id)
+	return C_QuestLog.IsQuestFlaggedCompleted(id) and T.green
+		or C_QuestLog.IsOnQuest(id) and T.yellow
+		or r and r.otherSide and T.orange
+		or r and UnitLevel("player") < r.need and T.red
+		or T.white
+end
+
+function ns.PlaceColor(target, min)
+	if ns.db.plain or not (target.kind == "D" or target.kind == "Z") then return T.white end
+	-- Counting what's out of reach takes longer, so first see if anything was started at all.
+	local any, all = false, true
+	for _, r in ipairs(B.state == "ready" and QuestsOf(target) or {}) do
+		if C_QuestLog.IsQuestFlaggedCompleted(r.id) then
+			any = true
+		elseif C_QuestLog.IsOnQuest(r.id) then
+			any, all = true, false
+		elseif all and not select(2, B.Barrier(r)) then
+			all = false
+		end
+	end
+	return any and (all and T.green or T.yellow)
+		or B.NotForUs(target) and T.orange
+		or min and UnitLevel("player") < min and T.red
+		or T.white
 end
 
 -- Every quest my character can do that belongs to a request target. `anyone` includes
@@ -317,7 +495,7 @@ local function Row(parent)
 		B.Refresh()
 	end)
 	b:SetScript("OnEnter", function(self) B.Tooltip(self, self.record, function() return self.record end) end)
-	b:SetScript("OnLeave", function() GameTooltip:SetMinimumWidth(0) GameTooltip:Hide() end)
+	b:SetScript("OnLeave", function(self) B.LeaveTooltip(self) end)
 	return b
 end
 
@@ -342,6 +520,8 @@ local function Build()
 	T.BackButton(win)
 	win.count = T.Label(win.body, "", "small", T.muted)
 	win.count:SetPoint("TOPRIGHT", -18, -40)
+	win.legend = T.Legend(win.body, true)
+	win.legend:SetPoint("TOPLEFT", 112, -40)
 	-- Everything else goes below that row
 	local body = CreateFrame("Frame", nil, win.body)
 	body:SetPoint("TOPLEFT", 0, -30)
@@ -386,7 +566,7 @@ local function Build()
 	Text("Min XP", 18, -70, "small", T.muted)
 	Box(64, -64, 60, 6, true, function(t) B.minXP = tonumber(t) or 0 end)
 	Text("Min gold", 138, -70, "small", T.muted)
-	Box(192, -64, 68, 12, false, function(t) B.minMoney = ns.ParseMoney(t) end)
+	T.Money(Box(192, -64, 68, 12, false, function(t) B.minMoney = ns.ParseMoney(t) end))
 	Check("mine", "For my character", 276, -66)
 	Check("hideDone", "Hide completed", 420, -66)
 	Check("shareable", "Shareable only", 560, -66)
@@ -460,13 +640,7 @@ function B.Draw()
 			row.cells.area:SetText(r.area)
 			row.cells.xp:SetText(xp > 0 and BreakUpLargeNumbers(xp) or "-")
 			row.cells.money:SetText(m == nil and "..." or m > 0 and ns.CoinText(m) or "-")
-			if C_QuestLog.IsQuestFlaggedCompleted(r.id) then
-				row.cells.name:SetTextColor(unpack(T.muted))
-			elseif C_QuestLog.IsOnQuest(r.id) then
-				row.cells.name:SetTextColor(unpack(T.teal))
-			else
-				row.cells.name:SetTextColor(unpack(T.gold))
-			end
+			row.cells.name:SetTextColor(unpack(ns.QuestColor(r.id)))
 			row.selected:SetShown(chosen == r)
 		end
 	end
@@ -480,10 +654,12 @@ local function WhyNot(r)
 	local chain = B.ChainBefore(r)
 	if #chain > 0 then return ("You need to finish %s first."):format(chain[1].name) end
 	if UnitLevel("player") < r.need then return ("You need to be level %d for this quest."):format(r.need) end
+	return B.Barrier(r)
 end
 
 function B.Refresh()
 	if not win or not win:IsShown() then return end
+	win.legend:Update()
 	for _, c in ipairs(COLUMNS) do
 		local h, on = win.headers[c[1]], B.sort == c[1]
 		h.text:SetText(c[2])
@@ -531,7 +707,13 @@ end
 ns.Timer.NewTicker(0.1, function()
 	if win and win:IsShown() and B.state == "ready" then B.LoadMoney() end
 	local id = table.remove(wanted, 1)
-	if id then C_QuestLog.RequestLoadQuestByID(id) end
+	if id then
+		C_QuestLog.RequestLoadQuestByID(id)
+		-- Some quests never get an answer: stop calling those "loading".
+		ns.Timer.After(10, function()
+			if not B.Money(byId[id]) then gaveUp[id], B.moneyArrived = true, true end
+		end)
+	end
 end)
 ns.Timer.NewTicker(1.5, function()
 	if B.moneyArrived then

@@ -43,3 +43,15 @@ mark("Dungeon",'<path fill-rule="evenodd" d="M5 27 L5 15 C5 1 27 1 27 15 L27 27 
 # The arrow that points to the next stop when following a route. It points up.
 svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs>'+g("p",(0,"#ffe9a3"),(1,"#e0901c"))+'</defs><path d="M32 5 L55 56 L32 44 L9 56 Z" fill="url(#p)" stroke="#08131d" stroke-width="5" stroke-linejoin="round"/></svg>'
 Image.open(io.BytesIO(cairosvg.svg2png(svg.encode(),output_width=256))).convert("RGBA").resize((64,64),Image.LANCZOS).save(O+"Pointer.tga")
+
+# Soft edges for zone art on the stitched map: "Edge" fades out near a zone map's frame, "Core" is
+# an oval in its middle. Drawing a zone's middle over its neighbours' edges hides the seams.
+import math
+def fade(name,f,s=256):
+    im=Image.new("RGBA",(s,s)); px=im.load(); ease=lambda t:(lambda t:t*t*t*(t*(t*6-15)+10))(max(0,min(1,t)))
+    for y in range(s):
+        for x in range(s):
+            px[x,y]=(255,255,255,round(255*ease(f((x+.5)/s,(y+.5)/s))))
+    im.save(O+name+".tga")
+fade("Edge",lambda x,y:min((min(x,1-x)-.01)/.14,1)*min((min(y,1-y)-.01)/.14,1) if min(x,1-x,y,1-y)>.01 else 0)
+fade("Core",lambda x,y:(1-(abs(2*x-1)**2.6+abs(2*y-1)**2.6)**(1/2.6)-.06)/.34)

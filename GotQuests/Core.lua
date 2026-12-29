@@ -5,7 +5,7 @@ ns.VERSION = 3 -- protocol version, bump when messages change incompatibly
 
 -- Same as in the .toc. Kept here too because the game only rereads the .toc when it restarts,
 -- and after a /reload this has to say what is really running.
-ns.RELEASE = "0.18.0"
+ns.RELEASE = "0.19.12"
 
 ns.LOGO = "Interface\\AddOns\\GotQuests\\Logo"
 
@@ -13,10 +13,13 @@ ns.defaults = {
 	help = true,      -- answer other players' requests
 	autoJoin = false, -- accept the invite automatically when helping
 	asked = false,    -- has the player chosen whether to help strangers? No helping until then
+	known = {},       -- [name] = when we last heard from this addon user, to say hello after a login
 	sameZone = false, -- only invite helpers who are in my zone
 	release = true,   -- let helpers go when my request is finished
 	useMinXP = false, minXP = 0,          -- only quests worth at least this much XP
 	useMinMoney = false, minMoney = 0,    -- same for money, in copper
+	legend = true,    -- explain the name colors
+	plain = false,    -- all names white instead of colored by progress
 	sort = "progress",
 	mapLabels = true, -- names and landmarks on the map page
 	minimapAngle = 205, minimapHidden = false,

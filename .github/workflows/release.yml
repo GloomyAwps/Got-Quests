@@ -73,5 +73,6 @@ jobs:
       - name: Publish on GitHub
         if: env.ACTION != 'check' && steps.v.outputs.new == 'true'
         run: |
-          gh release create "v${{ steps.v.outputs.version }}" GotQuests.zip --target "$GITHUB_SHA" \
+          cp GotQuests.zip "GotQuests-${{ steps.v.outputs.version }}.zip"
+          gh release create "v${{ steps.v.outputs.version }}" "GotQuests-${{ steps.v.outputs.version }}.zip" --target "$GITHUB_SHA" \
             --title "Got Quests? ${{ steps.v.outputs.version }}" --notes-file notes.md

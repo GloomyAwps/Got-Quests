@@ -9,8 +9,13 @@ local ART = "Interface\\AddOns\\GotQuests\\Art\\"
 
 T.gold = { 1, 0.84, 0.42 }
 T.text = { 0.90, 0.95, 0.96 }
+T.white = { 1, 1, 1 }
+T.yellow = { 1, 0.93, 0.30 }
+T.orange = { 1, 0.60, 0.12 }
 T.muted = { 0.50, 0.65, 0.72 }
 T.teal = { 0.37, 0.89, 0.82 }
+T.green = { 0.49, 0.86, 0.42 }
+T.red = { 1, 0.42, 0.34 }
 T.dark = { 0.16, 0.08, 0.01 }
 
 -- A texture whose corners keep their shape at any size.
@@ -205,10 +210,48 @@ function T.Input(parent, width, letters, numeric, onChange)
 	e:SetAutoFocus(false)
 	e:SetMaxLetters(letters)
 	if numeric then e:SetNumeric(true) end
-	e:SetScript("OnTextChanged", function(self) onChange(strtrim(self:GetText() or "")) end)
+	e:SetScript("OnTextChanged", function(self, user) onChange(strtrim(self:GetText() or ""), user) end)
 	e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
 	e:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 	return e
+end
+
+-- Make a box understand money: while typing it shows the amount in coins, and afterwards it
+-- spells the amount out, so 0.03 turns into 3s.
+function T.Money(e)
+	local function Explain()
+		local copper = ns.ParseMoney(e:GetText())
+		GameTooltip:SetOwner(e, "ANCHOR_TOP")
+		if copper > 0 then
+			GameTooltip:SetText("At least " .. ns.CoinText(copper))
+		else
+			GameTooltip:SetText("Smallest money reward")
+			GameTooltip:AddLine("A plain number is gold: 0.03 is 3 silver. You can also type 3s, 50c or 1g 20s.", 1, 1, 1, true)
+		end
+		GameTooltip:Show()
+	end
+	e:HookScript("OnTextChanged", function(_, user) if user then Explain() end end)
+	e:HookScript("OnEditFocusGained", Explain)
+	e:HookScript("OnEditFocusLost", function(self)
+		GameTooltip:Hide()
+		self:SetText(ns.FormatMoney(ns.ParseMoney(self:GetText())))
+	end)
+	return e
+end
+
+-- What the name colors mean, in one row or two. `count` leaves out the last ones.
+function T.Legend(parent, oneRow, count)
+	local f = CreateFrame("Frame", nil, parent)
+	f:SetSize(oneRow and 440 or 236, oneRow and 16 or 28)
+	for i, l in ipairs({
+		{ "Not started", T.white, 0, 0, 0 }, { "In progress", T.yellow, 80, 0, 80 }, { "Complete", T.green, 160, 0, 160 },
+		{ "Level too low", T.red, 0, -14, 230 }, { "Not your faction", T.orange, 80, -14, 320 },
+	}) do
+		if i > (count or 5) then break end
+		T.Label(f, l[1], "small", l[2]):SetPoint("TOPLEFT", oneRow and l[5] or l[3], oneRow and 0 or l[4])
+	end
+	function f:Update() self:SetShown(ns.db.legend and not ns.db.plain) end
+	return f
 end
 
 -- Scrolling area with a slim bar on its right edge. Put rows in .child.

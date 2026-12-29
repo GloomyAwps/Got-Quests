@@ -4,8 +4,97 @@ local B = ns.browser
 
 local WHITE, MUTED, TEAL, ORANGE = { 1, 1, 1 }, { 0.62, 0.72, 0.78 }, { 0.37, 0.89, 0.82 }, { 1, 0.6, 0.36 }
 
+-- Our own popup instead of the game's shared one: you can move the mouse onto it, and the
+-- shared one is then free to show the gear reward you point at.
+local LINGER = 0.35 -- seconds it stays after the mouse left, to give time to get there
+local SWITCH = 0.15 -- seconds on another quest before it changes, so crossing one is fine
+local tip
+local items = {} -- buttons lying over the gear lines
+local used = 0
+local state = {} -- owner, over (mouse is on the owner), lastOver, pending
+local Open
+
 local function Line(text, color, wrap)
-	GameTooltip:AddLine(text, color[1], color[2], color[3], wrap)
+	tip:AddLine(text, color[1], color[2], color[3], wrap)
+end
+
+local function ShowItem(b)
+	b.glow:Show()
+	GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
+	GameTooltip:SetHyperlink("item:" .. b.item)
+	GameTooltip:Show()
+end
+
+local function HideItem(b)
+	b.glow:Hide()
+	if GameTooltip:IsOwned(b) then GameTooltip:Hide() end
+end
+
+local function ClearItems()
+	for i = 1, used do
+		HideItem(items[i])
+		items[i]:Hide()
+	end
+	used = 0
+end
+
+-- Make the line that was just added a gear reward to point at.
+local function MakeItem(itemID)
+	local line = _G[tip:GetName() .. "TextLeft" .. tip:NumLines()]
+	if not line then return end
+	used = used + 1
+	local b = items[used]
+	if not b then
+		b = CreateFrame("Button", nil, tip)
+		b.glow = b:CreateTexture(nil, "BACKGROUND")
+		b.glow:SetAllPoints()
+		b.glow:SetColorTexture(1, 0.78, 0.35, 0.18)
+		b:SetScript("OnEnter", ShowItem)
+		b:SetScript("OnLeave", HideItem)
+		-- Like items elsewhere: Shift-click links it in chat, Ctrl-click tries it on.
+		b:SetScript("OnClick", function(self)
+			local _, link = C_Item.GetItemInfo(self.item)
+			if link and HandleModifiedItemClick then HandleModifiedItemClick(link) end
+		end)
+		items[used] = b
+	end
+	b.item = itemID
+	b.glow:Hide()
+	b:ClearAllPoints()
+	b:SetPoint("TOPLEFT", line, "TOPLEFT", 0, 1)
+	b:SetPoint("BOTTOM", line, "BOTTOM", 0, -1)
+	b:SetPoint("RIGHT", tip, "RIGHT", -8, 0)
+	b:Show()
+end
+
+local function Close()
+	state.owner, state.over, state.pending = nil, nil, nil
+	if tip then tip:Hide() end
+end
+
+local function Watch()
+	local now = GetTime()
+	if not (state.owner and state.owner:IsVisible()) then return Close() end
+	local wait = state.pending
+	if wait and now >= wait.at then return Open(wait.owner, wait.record, wait.current) end
+	-- The space between the quest and the popup counts as the popup.
+	local left, right = state.side == "RIGHT" and -40 or -4, state.side == "LEFT" and 40 or 4
+	if state.over or tip:IsMouseOver(4, -4, left, right) then
+		state.lastOver = now
+	elseif now - state.lastOver > LINGER then
+		Close()
+	end
+end
+
+local function Create()
+	tip = CreateFrame("GameTooltip", "GotQuestsTooltip", UIParent, "GameTooltipTemplate")
+	tip:SetFrameStrata("TOOLTIP")
+	tip:SetClampedToScreen(true)
+	tip:EnableMouse(true)
+	local watcher = CreateFrame("Frame", nil, tip)
+	watcher:SetScript("OnUpdate", ns.Guarded(Watch))
+	tip.watcher = watcher
+	tip:HookScript("OnHide", ClearItems)
 end
 
 ---------------------------------------------------------------- description
@@ -78,7 +167,8 @@ local function AddItems(id, title, count, info)
 		local text = (name and name ~= "") and name or "Loading item..."
 		if amount and amount > 1 then text = text .. " x" .. amount end
 		if icon then text = ("|T%s:16|t %s"):format(icon, text) end
-		GameTooltip:AddLine("  " .. text, r, g, b)
+		tip:AddLine("  " .. text, r, g, b)
+		if itemID then MakeItem(itemID) end
 	end
 	return complete, shown
 end
@@ -116,13 +206,15 @@ local function AddRewards(r, giveUp)
 			any = true
 		end
 	end
+	if some1 or some2 then Line("  Move the mouse onto an item to see what it does.", MUTED) end
 	if not (any or some1 or some2) then Line("  None", MUTED) end
 	return ok1 and ok2
 end
 
 ---------------------------------------------------------------- the whole thing
 local function Fill(r, giveUp)
-	GameTooltip:SetText(ns.QuestTitle(r.id), 1, 0.84, 0.42)
+	ClearItems()
+	tip:SetText(ns.QuestTitle(r.id), 1, 0.84, 0.42)
 	Line(("Level %d, available from level %d"):format(r.level, r.need), MUTED)
 	Line(r.area, MUTED)
 	Line(" ", WHITE)
@@ -145,22 +237,54 @@ local function Fill(r, giveUp)
 		local first = chain[#chain]
 		if first.giver then Line(("Next step: see %s, %s"):format(first.giver, first.area), { 0.6, 0.8, 1 }) end
 	end
-	GameTooltip:Show()
+	tip:Show()
 	return described and rewarded
+end
+
+function Open(owner, r, current)
+	if not tip then Create() end
+	state.owner, state.record, state.over, state.pending, state.lastOver = owner, r, true, nil, GetTime()
+	tip:SetOwner(owner, "ANCHOR_NONE")
+	tip:SetMinimumWidth(260)
+	local tries = 0
+	local function update()
+		if tries > 0 and not (state.owner == owner and tip:IsShown() and owner:IsVisible() and current() == r) then return end
+		if tries > 0 then tip:ClearLines() end
+		tries = tries + 1
+		-- Descriptions and rewards may still be on their way from the server.
+		local complete = Fill(r, tries >= 8)
+		-- Right beside the quest, so the mouse can go straight there.
+		local scale = tip:GetEffectiveScale()
+		local room = UIParent:GetWidth() * UIParent:GetEffectiveScale() - (owner:GetRight() or 0) * owner:GetEffectiveScale()
+		state.side = room > (tip:GetWidth() + 30) * scale and "RIGHT" or "LEFT"
+		tip:ClearAllPoints()
+		if state.side == "RIGHT" then
+			tip:SetPoint("TOPLEFT", owner, "TOPRIGHT", 24, 8)
+		else
+			tip:SetPoint("TOPRIGHT", owner, "TOPLEFT", -10, 8)
+		end
+		if not complete and tries < 8 then ns.Timer.After(0.4, update) end
+	end
+	update()
 end
 
 -- `current` returns the quest the owner shows now, since rows are reused while scrolling.
 function B.Tooltip(owner, r, current)
 	if not r then return end
-	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-	GameTooltip:SetMinimumWidth(260)
-	local tries = 0
-	local function update()
-		if tries > 0 and not (GameTooltip:IsOwned(owner) and owner:IsVisible() and current() == r) then return end
-		if tries > 0 then GameTooltip:ClearLines() end
-		tries = tries + 1
-		-- Descriptions and rewards may still be on their way from the server.
-		if not Fill(r, tries >= 8) and tries < 8 then ns.Timer.After(0.4, update) end
+	if tip and tip:IsShown() and state.owner then
+		if state.owner == owner and state.record == r then
+			state.over, state.pending = true, nil
+			return
+		elseif state.owner ~= owner then
+			state.pending = { owner = owner, record = r, current = current, at = GetTime() + SWITCH }
+			return
+		end
 	end
-	update()
+	Open(owner, r, current)
+end
+
+-- The mouse left a quest. The popup closes by itself unless the mouse is on its way there.
+function B.LeaveTooltip(owner)
+	if state.pending and state.pending.owner == owner then state.pending = nil end
+	if state.owner == owner then state.over, state.lastOver = false, GetTime() end
 end

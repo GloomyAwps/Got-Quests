@@ -32,7 +32,7 @@ The main files in `GotQuests/`:
 | `Layer.lua` | Handling players on different layers |
 | `Watch.lua` | Looking for quests in the background |
 | `UI.lua`, `Browser.lua`, `Map.lua`, `Route.lua`, `Follow.lua` | The main menu, quest list, map, routes and following them |
-| `QuestData.lua`, `QuestText.lua`, `QuestMap.lua`, `Landmarks.lua` | The built-in quest data |
+| `QuestData.lua`, `QuestText.lua`, `QuestMap.lua`, `Landmarks.lua`, `Needs.lua` | The built-in quest data |
 
 ## Tools
 
@@ -40,7 +40,8 @@ You need Python 3 and `pip install -r tools/requirements.txt`.
 
 - `python tools/test.py` runs the addon on a pretend server with several players.
 - `python tools/preview.py main` draws a rough picture of a page without the game.
-- `python tools/build_quests.py <AddOns folder>`, then `python tools/build_map.py <AddOns folder>` and `python tools/build_landmarks.py <AddOns folder>`, rebuild the quest data. The folder needs Questie and QuestieDB in it.
+- `python tools/build_quests.py <AddOns folder>`, then `python tools/build_map.py <AddOns folder>` , `python tools/build_landmarks.py <AddOns folder>` and `python tools/build_needs.py <AddOns folder>`, rebuild the quest data. The folder needs Questie and QuestieDB in it.
+- `python tools/build_pieces.py <Reveal.lua>` rebuilds `Pieces.lua` from [OpenMap](https://www.curseforge.com/wow/addons/openmap)'s table of map pieces (MIT license).
 
 ## Releasing a version
 

@@ -62,21 +62,22 @@ def call(path, body=None, kind=None):
         sys.exit("CurseForge said %d: %s" % (e.code, e.read().decode("utf-8", "replace")[:500]))
 
 
-def game_version():
-    n = int(toc("Interface"))
-    name = "%d.%d.%d" % (n // 10000, n // 100 % 100, n % 100)
+def game_versions():
+    """CurseForge's name and number for every game version in the .toc's Interface line."""
+    names = ["%d.%d.%d" % (n // 10000, n // 100 % 100, n % 100) for n in map(int, toc("Interface").split(","))]
     listed = {v["name"]: v["id"] for v in call("/api/game/wow/versions") if v.get("gameVersionTypeID") == FOREVER}
-    if name not in listed:
-        sys.exit("CurseForge doesn't list Forever %s. It has: %s" % (name, ", ".join(sorted(listed)) or "none"))
-    return name, listed[name]
+    for name in names:
+        if name not in listed:
+            sys.exit("CurseForge doesn't list Forever %s. It has: %s" % (name, ", ".join(sorted(listed)) or "none"))
+    return ", ".join(names), [listed[name] for name in names]
 
 
 def upload():
     project = toc("X-Curse-Project-ID")
     if not project or not project.isdigit():
         sys.exit("The .toc has no X-Curse-Project-ID")
-    name, number = game_version()
-    details = {"changelog": notes(), "changelogType": "markdown", "gameVersions": [number],
+    names, numbers = game_versions()
+    details = {"changelog": notes(), "changelogType": "markdown", "gameVersions": numbers,
                "displayName": "Got Quests? " + toc("Version"), "releaseType": "release"}
     mark = uuid.uuid4().hex
     body = (('--%s\r\nContent-Disposition: form-data; name="metadata"\r\nContent-Type: application/json\r\n\r\n%s\r\n'
@@ -86,13 +87,13 @@ def upload():
     answer = call("/api/projects/%s/upload-file" % project, body, "multipart/form-data; boundary=" + mark)
     if not answer.get("id"):
         sys.exit("CurseForge gave an unexpected answer: " + json.dumps(answer)[:500])
-    print("Uploaded %s for Forever %s, file number %s" % (toc("Version"), name, answer["id"]))
+    print("Uploaded %s for Forever %s, file number %s" % (toc("Version"), names, answer["id"]))
 
 
 what = sys.argv[1] if len(sys.argv) > 1 else ""
 if what == "version": print(toc("Version"))
 elif what == "notes": print(notes())
 elif what == "zip": pack()
-elif what == "check": print("The token works. Uploads will be marked for Forever %s." % game_version()[0])
+elif what == "check": print("The token works. Uploads will be marked for Forever %s." % game_versions()[0])
 elif what == "upload": upload()
 else: sys.exit("usage: python tools/release.py version | notes | zip | check | upload")

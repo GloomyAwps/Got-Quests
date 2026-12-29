@@ -83,7 +83,7 @@ local function Finish(message)
 	message = message or (total > 0 and ("Finished: %d of %d quests received."):format(got, total))
 		or (hidden > 0 and ("%d quests found, but none meet your XP or gold minimum."):format(hidden))
 		or req.inside and "Nobody in your party has quests you need here."
-		or net.online == 0 and GetTime() - net.onlineAt < 180 and "Nobody else with Got Quests? is online right now. Keep looking tells you when someone has these."
+		or net.online == 0 and GetTime() - net.onlineAt < 180 and "Couldn't find anyone else with Got Quests? online. Keep looking tells you when someone has these."
 		or "Nobody had these. Press Keep looking to be told when someone does."
 	Status(message)
 	ns.Print(message)
@@ -118,9 +118,9 @@ function R.Start(target)
 		target.min or 0, target.max or 0, ns.MyMap(), UnitGUID("player") }
 	net.Party(unpack(fields))
 	if CanInvite() and GroupSize() < 5 then
-		net.Broadcast(not ns.db.sameZone, function(count)
+		net.Broadcast(function(seconds)
 			if req == mine and req.state == "searching" then
-				req.collectUntil = GetTime() + count * 0.2 + COLLECT
+				req.collectUntil = GetTime() + seconds + COLLECT
 			end
 		end, unpack(fields))
 	end
@@ -300,7 +300,12 @@ net.handlers.O = function(sender, _, reqID, map, auto, guid, ids)
 			-- Don't bother anyone for a quest the game would refuse to give me.
 			local record = ns.browser.Record(id)
 			local before = record and ns.browser.ChainBefore(record)[1]
-			if before then Fail(req.quests[id], "Finish " .. before.name .. " first") end
+			local barrier = record and not before and ns.browser.Barrier(record)
+			if before then
+				Fail(req.quests[id], "Finish " .. before.name .. " first")
+			elseif barrier then
+				Fail(req.quests[id], barrier)
+			end
 		end
 	end
 	-- Late answers still count: hand out whatever nobody else had.
@@ -338,6 +343,8 @@ local function Tick()
 		return Finish("Nothing was happening, so the request ended. You can ask again.")
 	end
 	if req.state == "searching" then
+		-- The game can slow down our messages; give the last one asked time to answer.
+		if #net.queue > 0 and now - req.started < 30 then req.collectUntil = math.max(req.collectUntil, now + 5) end
 		if now < req.collectUntil then return Status(req.status) end
 		net.BroadcastIfCheap("X", req.id)
 		req.state = "sharing"

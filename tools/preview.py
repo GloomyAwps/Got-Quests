@@ -13,18 +13,22 @@ W,H=int(ui.w),int(ui.h); im=Image.new("RGBA",(W*S,H*S),(58,72,52,255))
 cache={}
 def fr(p): return (0 if "LEFT" in p else 1 if "RIGHT" in p else .5, 0 if "TOP" in p else 1 if "BOTTOM" in p else .5)
 def strip(t): return re.sub(r"\|c[0-9a-f]{8}|\|r","",t)
+def es(o):
+    s=1
+    while o is not None: s*=o["scale"] or 1; o=o["parent"]
+    return s
 def rect(o):
     if o["seq"]==ui["seq"]: return (0,0,W,H)
     if o["seq"] in cache: return cache[o["seq"]]
     if o["all"] is not None: v=rect(o["all"])
     else:
-        w_,h_=o["w"] or 0,o["h"] or 0
+        k_=es(o); w_,h_=(o["w"] or 0)*k_,(o["h"] or 0)*k_
         if o["kind"]=="FontString":
             f=fonts[o["font"]]; h_=h_ or f.size/S*1.15
             if not w_: w_=f.getlength(strip(o["text"]))/S
         xs=[];ys=[]
         for p,(rel,rp,x,y) in ((p,(q[1],q[2],q[3],q[4])) for p,q in o["pts"].items()):
-            R=rect(rel); fx,fy=fr(rp); px=R[0]+(R[2]-R[0])*fx+x; py=R[1]+(R[3]-R[1])*fy-y; a=fr(p); xs.append((a[0],px)); ys.append((a[1],py))
+            R=rect(rel); fx,fy=fr(rp); px=R[0]+(R[2]-R[0])*fx+x*k_; py=R[1]+(R[3]-R[1])*fy-y*k_; a=fr(p); xs.append((a[0],px)); ys.append((a[1],py))
         def solve(v,s):
             d=dict(v)
             if 0 in d and 1 in d: return d[0],d[1]

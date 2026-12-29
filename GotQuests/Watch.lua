@@ -148,10 +148,10 @@ local function Ask()
 	if IsInGroup() and (not UnitIsGroupLeader("player") or GetNumGroupMembers() >= 5) then return end
 	local list = W.List()
 	if #list == 0 then return end
-	W.nextAt = now + (net.channelWorks == false and EVERY_SLOW or EVERY) + math.random(30)
+	W.nextAt = now + (net.ChannelWorks() == false and EVERY_SLOW or EVERY) + math.random(30)
 	counter = counter + 1
 	asked = ("w%x%d"):format(math.random(0x1000, 0xffff), counter)
-	net.Broadcast(not ns.db.sameZone, nil, "W", ns.VERSION, asked, table.concat(list, ","), ns.MyMap(), UnitGUID("player"))
+	net.Broadcast(nil, "W", ns.VERSION, asked, table.concat(list, ","), ns.MyMap(), UnitGUID("player"))
 end
 
 ns.Timer.NewTicker(2, function()

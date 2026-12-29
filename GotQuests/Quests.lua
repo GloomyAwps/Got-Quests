@@ -46,12 +46,12 @@ local function Load(id)
 end
 
 -- Rewards for me. The helper's numbers are only a stand-in until the game has loaded
--- the quest, because XP can depend on the character's level.
+-- the quest, because XP can depend on the character's level. Third result: money still loading.
 function ns.Rewards(q)
 	if q.record then -- from the built-in list
 		local money = ns.browser.Money(q.record)
 		if not money then ns.browser.Want(q.record) end
-		return ns.browser.XP(q.record), money or 0, money == nil
+		return ns.browser.XP(q.record), money or q.money or 0, money == nil and q.money == nil and not ns.browser.GaveUp(q.record)
 	end
 	if HaveQuestRewardData(q.id) then
 		local xp, money = GetQuestLogRewardXP(q.id) or 0, GetQuestLogRewardMoney(q.id) or 0
@@ -66,15 +66,15 @@ function ns.PassesFilter(q, target)
 	if target and (target.kind == "Q" or target.kind == "L") then return true end -- asked for by name
 	local xp, money, unknown = ns.Rewards(q)
 	return (not ns.db.useMinXP or xp >= ns.db.minXP)
-		and (not ns.db.useMinMoney or unknown or money >= ns.db.minMoney)
+		and (not ns.db.useMinMoney or (not unknown and money >= ns.db.minMoney)), unknown
 end
 
--- "1g 50s", "50s" or a plain number of gold -> copper
+-- "1g 50s", "50s", "3 silver" or a plain number of gold (0.03 or 0,03) -> copper
 function ns.ParseMoney(text)
-	text = (text or ""):lower()
+	text = (text or ""):lower():gsub(",", ".")
 	if tonumber(text) then return math.floor(tonumber(text) * 10000 + 0.5) end
 	local total = 0
-	for amount, unit in text:gmatch("(%d+%.?%d*)%s*([gsc])") do
+	for amount, unit in text:gmatch("(%d*%.?%d+)%s*([gsc])") do
 		total = total + tonumber(amount) * (unit == "g" and 10000 or unit == "s" and 100 or 1)
 	end
 	return math.floor(total + 0.5)
