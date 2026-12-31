@@ -61,6 +61,7 @@ local function DungeonRow(parent)
 		GameTooltip:AddLine(total == 0 and "No quests for you here" or ("%d of %d quests completed"):format(done, total),
 			unpack(progress == "done" and T.green or T.text))
 		if have > 0 then GameTooltip:AddLine(("%d in your log"):format(have), unpack(T.yellow)) end
+		if (self.online or 0) > 0 then GameTooltip:AddLine(("%d you could get from players online"):format(self.online), unpack(T.teal)) end
 		GameTooltip:Show()
 	end)
 	b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -170,7 +171,8 @@ local function Build()
 		if t[1] == "map" then b:HookScript("OnEnter", ns.Guarded(ns.map.Prepare)) end
 		ui.tabs[t[1]] = b
 	end
-	Label("Search, or type any quest name", 16, -64, "small", T.muted)
+	Label("Search dungeons or quests", 16, -64, "small", T.muted)
+	CheckBox("onlineOnly", "Online only", "Only show quests that another player with the addon has right now and can share with you, and the dungeons and areas with such quests.\n\nPlayers with an older version of the addon aren't counted.", 172, -59)
 	Input(14, -78, 244, 50, false, function(text) filterText = text end)
 	T.Panel(body, 14, -104, 244, 238)
 	ui.list = T.Scroll(body, 218, 230)
@@ -242,7 +244,12 @@ local function Build()
 	ui.button = T.Button(body, "Request all", 164, 26, true)
 	ui.button:SetPoint("TOPLEFT", 438, -350)
 	ui.button:SetScript("OnClick", function()
-		if selected then R.Start(WithLevels(selected)) end
+		if selected and ns.db.onlineOnly and #ui.open > 0 then -- just the ones in the list
+			R.Start({ kind = "L", value = table.concat(ui.open, ",", 1, math.min(#ui.open, 20)), min = 0, max = 0,
+				label = ns.TargetName(selected), from = WithLevels(selected) })
+		elseif selected then
+			R.Start(WithLevels(selected))
+		end
 		ns.Refresh()
 	end)
 	-- For groups: hand out my own quests, no addon needed on their side
@@ -280,12 +287,12 @@ local function Build()
 	ui.ask:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
 	CheckBox("useMinXP", "Min XP", "Only show and request quests that award at least this much XP.", 16, -386)
-	local xp = Input(82, -384, 48, 6, true, function(text, typed)
+	local xp = Input(82, -384, 42, 6, true, function(text, typed)
 		ns.db.minXP = tonumber(text) or 0
 		if typed then Switch("useMinXP", ns.db.minXP > 0) end
 	end)
-	CheckBox("useMinMoney", "Min gold", "Only show and request quests that award at least this much money. A plain number means gold, so 0.03 is 3 silver. You can also type 3s, 50c or 1g 20s.", 138, -386)
-	local money = T.Money(Input(210, -384, 48, 12, false, function(text, typed)
+	CheckBox("useMinMoney", "Min gold", "Only show and request quests that award at least this much money. A plain number means gold, so 0.03 is 3 silver. You can also type 3s, 50c or 1g 20s.", 130, -386)
+	local money = T.Money(Input(213, -384, 45, 12, false, function(text, typed)
 		ns.db.minMoney = ns.ParseMoney(text)
 		if typed then Switch("useMinMoney", ns.db.minMoney > 0) end
 	end))
@@ -404,6 +411,19 @@ end
 
 ns.Preview = Preview
 
+-- Quests I could take right now that someone online can share, as a set of IDs.
+local function OnlineForMe()
+	local out = {}
+	for id in pairs(ns.online.All()) do
+		local r = ns.browser.Record(id)
+		if r and r.mine then
+			local state = Preview(r).state
+			if state == "ready" or state == "maybe" then out[id] = true end
+		end
+	end
+	return out
+end
+
 local function Sorter(a, b)
 	local by = ns.db.sort
 	local x, y
@@ -432,6 +452,12 @@ end
 function ns.Refresh()
 	if not ui or not ui.ready or not ui:IsShown() then return end
 	local targets = Targets()
+	local forMe = OnlineForMe()
+	for i = #targets, 1, -1 do
+		local t = targets[i]
+		t.online = ns.browser.CountIn(t.target, forMe)
+		if ns.db.onlineOnly and t.online == 0 and (t.target.kind == "D" or t.target.kind == "Z") then table.remove(targets, i) end
+	end
 	for key, tab in pairs(ui.tabs) do tab:SetActive(key == view) end
 	ui.sort:Update()
 	for key, box in pairs(ui.checks) do box:SetChecked(ns.db[key]) end
@@ -447,7 +473,8 @@ function ns.Refresh()
 		local row = ui.list.rows[i]
 		row.target = t.target
 		row.name:SetText(t.name)
-		row.level:SetText(t.min and (t.min .. "-" .. t.max) or "")
+		row.online = t.online
+		row.level:SetText(ns.db.onlineOnly and t.online > 0 and ("|cff5fe3d2%d online|r"):format(t.online) or t.min and (t.min .. "-" .. t.max) or "")
 		row.name:SetTextColor(unpack(ns.PlaceColor(t.target, t.min)))
 		row.selected:SetShown(selected ~= nil and selected.kind == t.target.kind and selected.value == t.target.value)
 	end
@@ -469,6 +496,7 @@ function ns.Refresh()
 		if listed[q.id] then return end
 		listed[q.id] = true
 		local passes, unknown = ns.PassesFilter(q, shown)
+		if ns.db.onlineOnly and not forMe[q.id] then passes = false end
 		if unknown and ns.db.useMinMoney then loading = loading + 1 end
 		if always or passes then
 			table.insert(list, q)
@@ -519,6 +547,11 @@ function ns.Refresh()
 		ui.status:SetText("Enter quest levels below to search every area.")
 	elseif shown and ns.browser.state ~= "ready" then
 		ui.status:SetText("Loading quests...")
+	elseif shown and ns.db.onlineOnly then
+		local lists = ns.online.Lists()
+		ui.status:SetText(#list > 0 and ("%d you can get from players online right now."):format(#list)
+			or lists == 0 and "Nobody online has told us their quests yet."
+			or ("None of the %d players checked has these right now."):format(lists))
 	elseif shown then
 		local text = ("%d to request, %d in your log, %d completed"):format(count.ready + count.maybe, count.have, count.done)
 		local waiting = count.chain + count.chaining
@@ -560,7 +593,8 @@ function ns.Refresh()
 		if row.canTick and ticked[q.id] and #ui.chosen < 20 then table.insert(ui.chosen, q.id) end
 		row.title:SetTextColor(unpack(ns.QuestColor(q.id)))
 		row.title:SetText(ns.QuestTitle(q.id))
-		row.state:SetText(row.canTick and ns.watch.Has(q.id) and "|cff5fe3d2Looking...|r" or STATE[q.state])
+		row.state:SetText(row.canTick and forMe[q.id] and ("|cff5fe3d2%d online|r"):format(ns.online.Count(q.id))
+			or row.canTick and ns.watch.Has(q.id) and "|cff5fe3d2Looking...|r" or STATE[q.state])
 		local xp, money = ns.Rewards(q)
 		local note = ("Level %d"):format(q.level or 0)
 		if not q.first and xp > 0 then note = ("%s   %s XP"):format(note, BreakUpLargeNumbers(xp)) end
@@ -614,6 +648,9 @@ end
 ns.Timer.NewTicker(15, function()
 	if ui and ui:IsShown() then ns.net.Count(ns.Refresh) end
 end)
+
+function ns.AnyPageShown() return T.ShownPage() ~= nil end
+function ns.MenuShown() return ui ~= nil and ui:IsShown() end
 
 -- Open the addon, or close whichever page is showing.
 local function Toggle()

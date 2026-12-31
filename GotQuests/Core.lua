@@ -5,7 +5,7 @@ ns.VERSION = 3 -- protocol version, bump when messages change incompatibly
 
 -- Same as in the .toc. Kept here too because the game only rereads the .toc when it restarts,
 -- and after a /reload this has to say what is really running.
-ns.RELEASE = "0.19.15"
+ns.RELEASE = "0.20.1"
 
 ns.LOGO = "Interface\\AddOns\\GotQuests\\Logo"
 
@@ -21,6 +21,7 @@ ns.defaults = {
 	useMinXP = false, minXP = 0,          -- only quests worth at least this much XP
 	useMinMoney = false, minMoney = 0,    -- same for money, in copper
 	legend = true,    -- explain the name colors
+	onlineOnly = false, -- only list quests someone online can share
 	plain = false,    -- all names white instead of colored by progress
 	sort = "progress",
 	mapLabels = true, -- names and landmarks on the map page

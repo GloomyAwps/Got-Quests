@@ -123,7 +123,7 @@ function R.Start(target)
 			if req == mine and req.state == "searching" then
 				req.collectUntil = GetTime() + seconds + COLLECT
 			end
-		end, unpack(fields))
+		end, ns.online.Pick(target), unpack(fields))
 	end
 	Status(inside and ("Asking your party for %s quests..."):format(ns.TargetName(target))
 		or target.kind == "A" and "Looking for players with quests in your level range..."

@@ -403,6 +403,16 @@ function B.Progress(target)
 	return total > 0 and done == total and "done" or done + have > 0 and "started" or nil, done, have, total
 end
 
+-- How many of these quests (a set of IDs) belong to a dungeon or area.
+function B.CountIn(target, ids)
+	local n = 0
+	if B.state ~= "ready" or not next(ids) or not (target.kind == "D" or target.kind == "Z") then return n end
+	for _, r in ipairs(QuestsOf(target)) do
+		if ids[r.id] then n = n + 1 end
+	end
+	return n
+end
+
 -- "all" when the quests to share here are only for the other faction, "most" for an area where
 -- at least nine in ten are, else false.
 local notForUs = {}
@@ -509,6 +519,7 @@ function B.Query()
 			and (not B.mine or r.mine) and (not B.shareable or r.share)
 			and (B.minXP == 0 or B.XP(r) >= B.minXP)
 			and not (B.hideDone and C_QuestLog.IsQuestFlaggedCompleted(r.id))
+			and (not ns.db.onlineOnly or ns.online.Count(r.id) > 0)
 		if ok then
 			for _, word in ipairs(words) do
 				if not r.search:find(word, 1, true) then ok = false break end
@@ -627,11 +638,16 @@ local function Build()
 
 	Text("Min XP", 18, -70, "small", T.muted)
 	Box(64, -64, 60, 6, true, function(t) B.minXP = tonumber(t) or 0 end)
-	Text("Min gold", 138, -70, "small", T.muted)
+	Text("Min gold", 132, -70, "small", T.muted)
 	T.Money(Box(192, -64, 68, 12, false, function(t) B.minMoney = ns.ParseMoney(t) end))
 	Check("mine", "For my character", 276, -66)
 	Check("hideDone", "Hide completed", 420, -66)
-	Check("shareable", "Shareable only", 560, -66)
+	Check("shareable", "Shareable only", 540, -66)
+	win.onlineOnly = T.Check(body, "Online only", ns.db.onlineOnly, function(on)
+		ns.db.onlineOnly = on
+		Search()
+	end)
+	win.onlineOnly:SetPoint("TOPLEFT", 656, -66)
 
 	T.Panel(body, 14, -94, 734, 366)
 	win.headers = {}
@@ -723,6 +739,7 @@ end
 function B.Refresh()
 	if not win or not win:IsShown() then return end
 	win.legend:Update()
+	win.onlineOnly:SetChecked(ns.db.onlineOnly)
 	for _, c in ipairs(COLUMNS) do
 		local h, on = win.headers[c[1]], B.sort == c[1]
 		h.text:SetText(c[2])
@@ -763,6 +780,8 @@ function ns.ToggleBrowser(text)
 		B.text = text
 		win.search:SetText(text)
 		Search()
+	elseif B.state == "ready" then
+		B.Query() -- things may have changed since last time, like who is online
 	end
 	B.Refresh()
 end

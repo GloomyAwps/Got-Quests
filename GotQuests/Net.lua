@@ -113,6 +113,16 @@ local function Hello(name, back)
 	Push({ msg = Encode("H", back), dist = "WHISPER", target = name, at = GetTime(), rank = 3 })
 end
 
+-- For things that can wait until more urgent messages are out.
+function net.WhisperLater(target, ...)
+	Push({ msg = Encode(...), dist = "WHISPER", target = target, at = GetTime(), rank = 3 })
+end
+function net.Waiting()
+	local n = 0
+	for _, item in ipairs(net.queue) do if item.rank == 3 then n = n + 1 end end
+	return n
+end
+
 function net.Whisper(target, ...)
 	Push({ msg = Encode(...), dist = "WHISPER", target = target, at = GetTime() })
 end
@@ -323,6 +333,7 @@ function net.Count(done)
 	ReadRooms(function(names, answered)
 		net.online = (answered or #names > 0 or net.ChannelIndex()) and #names or nil
 		net.onlineAt = GetTime()
+		ns.online.Update(names, answered)
 		if done then done() end
 	end)
 end
@@ -348,7 +359,7 @@ end
 
 -- Send to everyone we can reach. onWait(seconds) says how long until all of it is sent; it
 -- is called right away with the longest it can take, and again once the lists are read.
-function net.Broadcast(onWait, ...)
+function net.Broadcast(onWait, pick, ...)
 	local msg = Encode(...)
 	local request = (...) == "R"
 	local sent, count = {}, 0
@@ -358,6 +369,11 @@ function net.Broadcast(onWait, ...)
 		Push({ msg = msg, dist = "WHISPER", target = name, at = GetTime(), rank = 2, request = request })
 	end
 
+	-- `pick` knows who has what: begin with those, and leave out who has nothing.
+	if pick then
+		for _, name in ipairs(pick.first) do whisper(name) end
+		for name in pairs(pick.skip) do sent[name] = true end
+	end
 	-- People we know of don't have to wait for the lists.
 	local accounts = {}
 	if IsInGuild() then Push({ msg = msg, dist = "GUILD", at = GetTime(), rank = 2, request = request }) end

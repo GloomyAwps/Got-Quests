@@ -151,7 +151,7 @@ local function Ask()
 	W.nextAt = now + (net.ChannelWorks() == false and EVERY_SLOW or EVERY) + math.random(30)
 	counter = counter + 1
 	asked = ("w%x%d"):format(math.random(0x1000, 0xffff), counter)
-	net.Broadcast(nil, "W", ns.VERSION, asked, table.concat(list, ","), ns.MyMap(), UnitGUID("player"))
+	net.Broadcast(nil, nil, "W", ns.VERSION, asked, table.concat(list, ","), ns.MyMap(), UnitGUID("player"))
 end
 
 ns.Timer.NewTicker(2, function()

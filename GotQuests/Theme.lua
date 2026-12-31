@@ -95,6 +95,10 @@ end
 local pages = {}
 function T.AddPage(w) table.insert(pages, w) end
 
+function T.ShownPage()
+	for _, w in ipairs(pages) do if w:IsShown() then return w end end
+end
+
 function T.Swap(to)
 	for _, from in ipairs(pages) do
 		if from ~= to and from:IsShown() then

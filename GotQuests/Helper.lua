@@ -248,3 +248,133 @@ function ns.HelpingUnit()
 	local unit = helping and ns.UnitByGUID(helping.guid)
 	if unit then return unit, (UnitName(unit)), helping.what == "the" and "" or helping.what .. " " end
 end
+
+---------------------------------------------------------------- who has what
+-- While the menu is open, addon users tell each other which quests they could share:
+-- "I^1^list" gives mine and asks for theirs, "I^0^list" answers. A whole quest log fits in
+-- one message, four base-36 digits per quest. "-" means: not able to help right now.
+local online = {}
+ns.online = online
+local FRESH, KEEP = 180, 600 -- seconds until a list is asked for again, and until it's dropped
+local PER_ROUND, MOST = 40, 55
+local theirs = {}   -- [name] = { ids = { [questID] = true }, at, busy }
+local askedAt, answeredAt = {}, {}
+local counts = {}   -- [questID] = number of players who have it
+local DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+local function Pack(id)
+	local out = ""
+	for _ = 1, 4 do
+		local d = id % 36
+		out = DIGITS:sub(d + 1, d + 1) .. out
+		id = (id - d) / 36
+	end
+	return out
+end
+
+local function MyList()
+	if not Available() then return "-" end
+	local out = {}
+	for _, q in ipairs(ns.ShareableFor({ kind = "A", value = "*" })) do
+		if #out < MOST then table.insert(out, Pack(q.id)) end
+	end
+	return table.concat(out)
+end
+
+local function Recount()
+	counts = {}
+	local now = GetTime()
+	for name, t in pairs(theirs) do
+		if now - t.at > KEEP then
+			theirs[name] = nil
+		else
+			for id in pairs(t.ids) do counts[id] = (counts[id] or 0) + 1 end
+		end
+	end
+end
+
+-- How many players online could share this quest.
+function online.Count(id) return counts[id] or 0 end
+
+function online.All() return counts end
+
+-- How many players told us what they have.
+function online.Lists()
+	local n = 0
+	for _ in pairs(theirs) do n = n + 1 end
+	return n
+end
+
+local changed
+local function Changed()
+	if changed then return end
+	changed = true
+	ns.Timer.After(0.5, function() -- several answers usually arrive together
+		changed = nil
+		Recount()
+		ns.Refresh()
+		if ns.db.onlineOnly then ns.browser.dirty, ns.browser.moneyArrived = true, true end
+	end)
+end
+
+net.handlers.I = function(sender, dist, back, list)
+	if dist ~= "WHISPER" or not list or #list > 4 * MOST then return end
+	local ids = {}
+	for code in list:gmatch("%w%w%w%w") do ids[tonumber(code, 36)] = true end
+	theirs[sender] = { ids = ids, at = GetTime(), busy = list == "-" }
+	Changed()
+	if back == "1" and not (answeredAt[sender] and GetTime() - answeredAt[sender] < 20) then
+		answeredAt[sender] = GetTime()
+		net.WhisperLater(sender, "I", 0, MyList())
+	end
+end
+
+-- Called with everyone online whenever they are counted, which is while a page is open.
+function online.Update(names, sure)
+	local now, here, sent = GetTime(), {}, net.Waiting()
+	for _, name in ipairs(names) do here[name] = true end
+	for name, t in pairs(theirs) do
+		if sure and not here[name] and now - t.at > 30 then
+			theirs[name] = nil
+			Changed()
+		end
+	end
+	local mine
+	local start = #names > 0 and math.random(#names) or 1 -- not always the same ones in a crowd
+	for i = 1, #names do
+		local name = names[(start + i - 2) % #names + 1]
+		local last = theirs[name] and theirs[name].at or -FRESH -- the clock can be near 0
+		if sent < PER_ROUND and now - math.max(last, askedAt[name] or -FRESH) >= FRESH then
+			mine = mine or MyList()
+			askedAt[name], sent = now, sent + 1
+			net.WhisperLater(name, "I", 1, mine)
+		end
+	end
+end
+
+-- For a request: who surely has something (asked first), and who surely has nothing (not
+-- asked). Everyone else, like people with an older version, is asked as before.
+function online.Pick(target)
+	if ns.browser.state ~= "ready" or target.kind == "T" then return end
+	local want = {}
+	if target.kind == "L" or target.kind == "Q" then
+		for id in target.value:gmatch("%d+") do want[tonumber(id)] = true end
+	else
+		for _, r in ipairs(ns.browser.ForTarget(target)) do want[r.id] = true end
+	end
+	local first, skip = {}, {}
+	for name, t in pairs(theirs) do
+		if not t.busy and GetTime() - t.at < FRESH then
+			local has = false
+			-- A quest that isn't in our list could be from anywhere, so that counts too.
+			for id in pairs(t.ids) do has = has or want[id] or not ns.browser.Record(id) end
+			if has then table.insert(first, name) else skip[name] = true end
+		end
+	end
+	return { first = first, skip = skip }
+end
+
+-- The counting is done by the menu; the All quests page and the map need it too.
+ns.Timer.NewTicker(15, function()
+	if ns.AnyPageShown() and not ns.MenuShown() then net.Count(ns.Refresh) end
+end)

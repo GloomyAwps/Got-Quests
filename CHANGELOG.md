@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.1
+- See which quests other players can share right now: they're marked "online", and the new "Online only" checkbox hides the rest.
+- Requests go straight to players who have the quest instead of asking everyone.
+- More space next to the "Min gold" box.
+
 ## 0.19.15
 - Fixed: "Ask nearby" (left-click to say, right-click to yell) sometimes sent nothing.
 
